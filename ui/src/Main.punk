@@ -1,0 +1,1581 @@
+module Main exposing (Model, Msg, main)
+
+import Platform.Tui
+import Platform.Cmd
+import Platform.Sub
+import Platform.Clock
+import Platform.Command
+import Platform.Element
+import Platform.Font
+import Platform.Background
+import Platform.Border
+import Platform.Events
+import Platform.Input
+import Json.Decode as D
+import Json.Encode as E
+
+
+{-| Crossload's read-only catalog screen and its help, filter, and history
+overlays, ported to punk-lang (`platform "tui"`, ADR 0027 & ADR 0028).
+
+Host commands (`ui/punk.toml`):
+
+- `catalog.refresh`: takes a fresh read-only snapshot across the wired places
+  (Local, Kobo, CrossPoint) and returns its generation ID and place pills.
+- `catalog.page`: returns one page of books (`from`, `generation`) with opaque
+  IDs (`id`), keeping every reply well under the 64 KiB cap.
+- `history.read`: returns recent copy records (newest first) for the history
+  overlay.
+
+Keys: arrows or `j`/`k`, `Home`/`End`, `Page Up`/`Page Down` navigate;
+`Space` marks/unmarks; `a` marks or clears all shown; `s` cycles sort (title,
+author, series); `/` searches (`author:`, `title:`, `series:`); `f` opens the
+filter menu (`1`-`6`, arrows + Enter); `h` opens copy history; `?` opens
+scrollable help; `r` refreshes; `q`/`Esc`/`Ctrl+C` quit.
+-}
+
+main =
+    { init = init, update = update, view = view, subscriptions = subscriptions }
+
+
+-- MODEL
+
+type alias PlaceInfo =
+    { state : Str
+    , count : Int
+    , unreadable : Int
+    , detail : Str
+    }
+
+
+type alias PlaceStatuses =
+    { local : PlaceInfo
+    , kobo : PlaceInfo
+    , crossPoint : PlaceInfo
+    }
+
+
+type alias Book =
+    { id : Str
+    , title : Str
+    , author : Str
+    , series : Str
+    , seriesKey : Str
+    , kind : Str
+    , detail : Str
+    , local : Str
+    , kobo : Str
+    , crossPoint : Str
+    , unreadable : Bool
+    , optimized : Bool
+    , preferredPlace : Str
+    , preferredFormat : Str
+    , preferredPath : Str
+    }
+
+
+type alias HistoryEntry =
+    { stamp : Str
+    , title : Str
+    , to : Str
+    , ok : Bool
+    , detail : Str
+    }
+
+
+type alias RefreshReply =
+    { generation : Int
+    , total : Int
+    , places : PlaceStatuses
+    }
+
+
+type alias PageReply =
+    { generation : Int
+    , more : Bool
+    , places : PlaceStatuses
+    , items : List Book
+    }
+
+
+type Reading
+    = Loading
+    | Ready
+    | Broken Str
+
+
+type Sort
+    = ByTitle
+    | ByAuthor
+    | BySeries
+
+
+type Filter
+    = AllBooks
+    | MissingLocal
+    | MissingKobo
+    | MissingCrossPoint
+    | OnlyCrossPoint
+    | UnreadableOnly
+
+
+type HistoryState
+    = HistoryLoading
+    | HistoryLoaded (List HistoryEntry)
+    | HistoryFailed Str
+
+
+type Overlay
+    = NoOverlay
+    | HelpOverlay Int
+    | FilterOverlay Int
+    | HistoryOverlay HistoryState
+
+
+type alias Model =
+    { books : List Book
+    , places : PlaceStatuses
+    , generation : Int
+    , reading : Reading
+    , sort : Sort
+    , activeFilter : Filter
+    , query : Str
+    , searching : Bool
+    , selected : Int
+    , marked : List Str
+    , overlay : Overlay
+    , tick : Int
+    , status : Str
+    }
+
+
+emptyPlace : PlaceInfo
+emptyPlace =
+    { state = "checking", count = 0, unreadable = 0, detail = "" }
+
+
+emptyPlaces : PlaceStatuses
+emptyPlaces =
+    { local = emptyPlace, kobo = emptyPlace, crossPoint = emptyPlace }
+
+
+init : (Model, Cmd Msg)
+init =
+    ( { books = []
+        , places = emptyPlaces
+        , generation = 0
+        , reading = Loading
+        , sort = ByTitle
+        , activeFilter = AllBooks
+        , query = ""
+        , searching = False
+        , selected = 0
+        , marked = []
+        , overlay = NoOverlay
+        , tick = 0
+        , status = "Discovering books…"
+        }
+    , Command.run refreshCmd () GotRefresh
+    )
+
+
+-- COMMANDS
+
+refreshCmd : Command () RefreshReply
+refreshCmd =
+    Command.define
+        "catalog.refresh"
+        (fn _ = "{}")
+        (D.parse refreshDecoder)
+
+
+pageCmd : Command { generation : Int, from : Int } PageReply
+pageCmd =
+    Command.define
+        "catalog.page"
+        (fn req =
+            E.encode 0
+                (E.object
+                    [ ("generation", E.int req.generation)
+                    , ("from", E.int req.from)
+                    ]
+                )
+        )
+        (D.parse pageDecoder)
+
+
+historyCmd : Command () (List HistoryEntry)
+historyCmd =
+    Command.define
+        "history.read"
+        (fn _ = "{}")
+        (D.parse (D.field "entries" (D.list historyDecoder)))
+
+
+placeDecoder : D.Decoder PlaceInfo
+placeDecoder =
+    D.map4
+        (fn st cnt unrd det =
+            { state = st, count = cnt, unreadable = unrd, detail = det }
+        )
+        (D.field "state" D.string)
+        (D.field "count" D.int)
+        (D.field "unreadable" D.int)
+        (D.field "detail" D.string)
+
+
+placesDecoder : D.Decoder PlaceStatuses
+placesDecoder =
+    D.map3
+        (fn loc kob cp =
+            { local = loc, kobo = kob, crossPoint = cp }
+        )
+        (D.field "local" placeDecoder)
+        (D.field "kobo" placeDecoder)
+        (D.field "crossPoint" placeDecoder)
+
+
+refreshDecoder : D.Decoder RefreshReply
+refreshDecoder =
+    D.map3
+        (fn gen tot pls =
+            { generation = gen, total = tot, places = pls }
+        )
+        (D.field "generation" D.int)
+        (D.field "total" D.int)
+        (D.field "places" placesDecoder)
+
+
+pageDecoder : D.Decoder PageReply
+pageDecoder =
+    D.map4
+        (fn gen more pls items =
+            { generation = gen, more = more, places = pls, items = items }
+        )
+        (D.field "generation" D.int)
+        (D.field "more" D.bool)
+        (D.field "places" placesDecoder)
+        (D.field "books" (D.list bookDecoder))
+
+
+bookDecoder : D.Decoder Book
+bookDecoder =
+    D.map5
+        (fn bid tit auth ser sk =
+            { id = bid
+            , title = tit
+            , author = auth
+            , series = ser
+            , seriesKey = sk
+            }
+        )
+        (D.field "id" D.string)
+        (D.field "title" D.string)
+        (D.field "author" D.string)
+        (D.field "series" D.string)
+        (D.field "seriesKey" D.string)
+        |> D.andThen
+            (fn b1 =
+                D.map5
+                    (fn knd det loc kob cp =
+                        { b1 = b1
+                        , kind = knd
+                        , detail = det
+                        , local = loc
+                        , kobo = kob
+                        , crossPoint = cp
+                        }
+                    )
+                    (D.field "kind" D.string)
+                    (D.field "detail" D.string)
+                    (D.field "local" D.string)
+                    (D.field "kobo" D.string)
+                    (D.field "crossPoint" D.string)
+            )
+        |> D.andThen
+            (fn b2 =
+                D.map5
+                    (fn unrd opt pp pf ppath =
+                        { id = b2.b1.id
+                        , title = b2.b1.title
+                        , author = b2.b1.author
+                        , series = b2.b1.series
+                        , seriesKey = b2.b1.seriesKey
+                        , kind = b2.kind
+                        , detail = b2.detail
+                        , local = b2.local
+                        , kobo = b2.kobo
+                        , crossPoint = b2.crossPoint
+                        , unreadable = unrd
+                        , optimized = opt
+                        , preferredPlace = pp
+                        , preferredFormat = pf
+                        , preferredPath = ppath
+                        }
+                    )
+                    (D.field "unreadable" D.bool)
+                    (D.field "optimized" D.bool)
+                    (D.field "preferredPlace" D.string)
+                    (D.field "preferredFormat" D.string)
+                    (D.field "preferredPath" D.string)
+            )
+
+
+historyDecoder : D.Decoder HistoryEntry
+historyDecoder =
+    D.map5
+        (fn ts tit dest okFlag det =
+            { stamp = ts, title = tit, to = dest, ok = okFlag, detail = det }
+        )
+        (D.field "stamp" D.string)
+        (D.field "title" D.string)
+        (D.field "to" D.string)
+        (D.field "ok" D.bool)
+        (D.field "detail" D.string)
+
+
+errorText : Command.Error -> Str
+errorText err =
+    case err of
+        Failed why ->
+            why
+
+        BadReply why ->
+            why
+
+        Cancelled ->
+            "cancelled"
+
+
+-- UPDATE
+
+type Msg
+    = Pressed Tui.Key
+    | GotRefresh (Result RefreshReply Command.Error)
+    | GotPage (Result PageReply Command.Error)
+    | GotHistory (Result (List HistoryEntry) Command.Error)
+    | Searched Str
+    | LeftSearch
+    | Tick Int
+    | PickFilter Int
+    | CloseOverlay
+
+
+subscriptions : Model -> Sub Msg
+subscriptions model =
+    case model.reading of
+        Loading ->
+            Sub.batch [Sub.onKey Pressed, Clock.every 150 Tick]
+
+        _ ->
+            Sub.onKey Pressed
+
+
+update : Msg -> Model -> (Model, Cmd Msg)
+update msg model =
+    case msg of
+        GotRefresh (Ok rep) ->
+            next =
+                { model
+                    | books = []
+                    , places = rep.places
+                    , generation = rep.generation
+                    , reading = Loading
+                    , selected = 0
+                    , status = "Loading ${String.fromInt rep.total} entries…"
+                }
+
+            if rep.total == 0 then
+                ( { next | reading = Ready, status = "Library ready." }
+                , Cmd.none
+                )
+
+            else
+                ( next
+                , Command.run pageCmd
+                    { generation = rep.generation
+                    , from = 0
+                    }
+                    GotPage
+                )
+
+        GotRefresh (Err err) ->
+            why =
+                errorText err
+
+            ( { model | reading = Broken why, status = "Error: ${why}" }
+            , Cmd.none
+            )
+
+        GotPage (Ok pg) ->
+            if pg.generation /= model.generation then
+                (model, Cmd.none)
+
+            else
+                combined =
+                    model.books ++ pg.items
+
+                loadedCount =
+                    List.length combined
+
+                sorted =
+                    sortBooks model.sort combined
+
+                if pg.more then
+                    ( { model
+                        | books = sorted
+                        , places = pg.places
+                        , reading = Loading
+                        , status = "Loaded ${String.fromInt loadedCount} entries…"
+                        }
+                    , Command.run pageCmd
+                        { generation = pg.generation
+                        , from = loadedCount
+                        }
+                        GotPage
+                    )
+
+                else
+                    ( keepSelection
+                        { model
+                            | places = pg.places
+                            , reading = Ready
+                            , status = "Library ready."
+                        }
+                        sorted
+                    , Cmd.none
+                    )
+
+        GotPage (Err err) ->
+            why =
+                errorText err
+
+            ( { model | reading = Broken why, status = "Error: ${why}" }
+            , Cmd.none
+            )
+
+        GotHistory (Ok items) ->
+            case model.overlay of
+                HistoryOverlay _ ->
+                    ( { model | overlay = HistoryOverlay (HistoryLoaded items) }
+                    , Cmd.none
+                    )
+
+                _ ->
+                    (model, Cmd.none)
+
+        GotHistory (Err err) ->
+            case model.overlay of
+                HistoryOverlay _ ->
+                    ( { model | overlay = HistoryOverlay (HistoryFailed (errorText err)) }
+                    , Cmd.none
+                    )
+
+                _ ->
+                    (model, Cmd.none)
+
+        Searched q ->
+            ({ model | query = q, selected = 0 }, Cmd.none)
+
+        LeftSearch ->
+            ({ model | searching = False }, Cmd.blur)
+
+        Tick _ ->
+            ({ model | tick = model.tick + 1 }, Cmd.none)
+
+        PickFilter idx ->
+            chosen =
+                filterAt idx
+
+            ( { model
+                | activeFilter = chosen
+                , overlay = NoOverlay
+                , selected = 0
+                }
+            , Cmd.none
+            )
+
+        CloseOverlay ->
+            ({ model | overlay = NoOverlay }, Cmd.none)
+
+        Pressed key ->
+            onKey key model
+
+
+onKey : Tui.Key -> Model -> (Model, Cmd Msg)
+onKey key model =
+    case key of
+        Ctrl "c" ->
+            (model, Cmd.quit)
+
+        _ ->
+            case model.overlay of
+                HelpOverlay offset ->
+                    helpKey key offset model
+
+                FilterOverlay idx ->
+                    filterKey key idx model
+
+                HistoryOverlay _ ->
+                    case key of
+                        Esc ->
+                            ({ model | overlay = NoOverlay }, Cmd.none)
+
+                        Char "h" ->
+                            ({ model | overlay = NoOverlay }, Cmd.none)
+
+                        Char "q" ->
+                            ({ model | overlay = NoOverlay }, Cmd.none)
+
+                        _ ->
+                            (model, Cmd.none)
+
+                NoOverlay ->
+                    listKey key model
+
+
+helpKey : Tui.Key -> Int -> Model -> (Model, Cmd Msg)
+helpKey key offset model =
+    maxOffset =
+        max 0 (List.length helpLines - 1)
+
+    case key of
+        Esc ->
+            ({ model | overlay = NoOverlay }, Cmd.none)
+
+        Char "?" ->
+            ({ model | overlay = NoOverlay }, Cmd.none)
+
+        Char "q" ->
+            ({ model | overlay = NoOverlay }, Cmd.none)
+
+        Down ->
+            ( { model | overlay = HelpOverlay (min maxOffset (offset + 1)) }
+            , Cmd.none
+            )
+
+        PageDown ->
+            ( { model | overlay = HelpOverlay (min maxOffset (offset + 5)) }
+            , Cmd.none
+            )
+
+        Up ->
+            ({ model | overlay = HelpOverlay (max 0 (offset - 1)) }, Cmd.none)
+
+        PageUp ->
+            ({ model | overlay = HelpOverlay (max 0 (offset - 5)) }, Cmd.none)
+
+        _ ->
+            (model, Cmd.none)
+
+
+filterKey : Tui.Key -> Int -> Model -> (Model, Cmd Msg)
+filterKey key idx model =
+    total =
+        List.length allFilters
+
+    case key of
+        Esc ->
+            ({ model | overlay = NoOverlay }, Cmd.none)
+
+        Char "q" ->
+            ({ model | overlay = NoOverlay }, Cmd.none)
+
+        Char "f" ->
+            ({ model | overlay = NoOverlay }, Cmd.none)
+
+        Down ->
+            ( { model | overlay = FilterOverlay (modBy total (idx + 1)) }
+            , Cmd.none
+            )
+
+        Char "j" ->
+            ( { model | overlay = FilterOverlay (modBy total (idx + 1)) }
+            , Cmd.none
+            )
+
+        Up ->
+            ( { model | overlay = FilterOverlay (modBy total (idx + total - 1)) }
+            , Cmd.none
+            )
+
+        Char "k" ->
+            ( { model | overlay = FilterOverlay (modBy total (idx + total - 1)) }
+            , Cmd.none
+            )
+
+        Enter ->
+            update (PickFilter idx) model
+
+        Char "1" ->
+            update (PickFilter 0) model
+
+        Char "2" ->
+            update (PickFilter 1) model
+
+        Char "3" ->
+            update (PickFilter 2) model
+
+        Char "4" ->
+            update (PickFilter 3) model
+
+        Char "5" ->
+            update (PickFilter 4) model
+
+        Char "6" ->
+            update (PickFilter 5) model
+
+        _ ->
+            (model, Cmd.none)
+
+
+listKey : Tui.Key -> Model -> (Model, Cmd Msg)
+listKey key model =
+    case key of
+        Char "q" ->
+            (model, Cmd.quit)
+
+        Esc ->
+            (model, Cmd.quit)
+
+        Char "/" ->
+            ({ model | searching = True }, Cmd.focus "search")
+
+        Char "?" ->
+            ({ model | overlay = HelpOverlay 0 }, Cmd.none)
+
+        Char "h" ->
+            ( { model | overlay = HistoryOverlay HistoryLoading }
+            , Command.run historyCmd () GotHistory
+            )
+
+        Char "f" ->
+            ( { model | overlay = FilterOverlay (filterIndex model.activeFilter) }
+            , Cmd.none
+            )
+
+        Char "F" ->
+            ( { model | overlay = FilterOverlay (filterIndex model.activeFilter) }
+            , Cmd.none
+            )
+
+        Char "s" ->
+            next =
+                nextSort model.sort
+
+            ( keepSelection { model | sort = next } (sortBooks next model.books)
+            , Cmd.none
+            )
+
+        Char "r" ->
+            ( { model | reading = Loading, status = "Discovering books…" }
+            , Command.run refreshCmd () GotRefresh
+            )
+
+        Char " " ->
+            (toggleMark model, Cmd.none)
+
+        Char "a" ->
+            (toggleAllShown model, Cmd.none)
+
+        _ ->
+            (move key model, Cmd.none)
+
+
+searchKey : Tui.Key -> Maybe Msg
+searchKey key =
+    case key of
+        Esc ->
+            Just LeftSearch
+
+        Enter ->
+            Just LeftSearch
+
+        Ctrl "u" ->
+            Just (Searched "")
+
+        _ ->
+            Nothing
+
+
+move : Tui.Key -> Model -> Model
+move key model =
+    last =
+        List.length (shown model) - 1
+
+    to =
+        case key of
+            Down ->
+                model.selected + 1
+
+            Char "j" ->
+                model.selected + 1
+
+            Up ->
+                model.selected - 1
+
+            Char "k" ->
+                model.selected - 1
+
+            Home ->
+                0
+
+            End ->
+                last
+
+            PageDown ->
+                model.selected + 10
+
+            PageUp ->
+                model.selected - 10
+
+            _ ->
+                model.selected
+
+    { model | selected = max 0 (min last to) }
+
+
+-- SELECTION, FILTER, SORT, MARKING
+
+allFilters : List Filter
+allFilters =
+    [ AllBooks
+    , MissingLocal
+    , MissingKobo
+    , MissingCrossPoint
+    , OnlyCrossPoint
+    , UnreadableOnly
+    ]
+
+
+filterLabel : Filter -> Str
+filterLabel flt =
+    case flt of
+        AllBooks ->
+            "All books"
+
+        MissingLocal ->
+            "Missing from Local"
+
+        MissingKobo ->
+            "Missing from Kobo"
+
+        MissingCrossPoint ->
+            "Missing from CrossPoint"
+
+        OnlyCrossPoint ->
+            "Only on CrossPoint"
+
+        UnreadableOnly ->
+            "Unreadable"
+
+
+filterIndex : Filter -> Int
+filterIndex flt =
+    case flt of
+        AllBooks ->
+            0
+
+        MissingLocal ->
+            1
+
+        MissingKobo ->
+            2
+
+        MissingCrossPoint ->
+            3
+
+        OnlyCrossPoint ->
+            4
+
+        UnreadableOnly ->
+            5
+
+
+filterAt : Int -> Filter
+filterAt idx =
+    case idx of
+        1 ->
+            MissingLocal
+
+        2 ->
+            MissingKobo
+
+        3 ->
+            MissingCrossPoint
+
+        4 ->
+            OnlyCrossPoint
+
+        5 ->
+            UnreadableOnly
+
+        _ ->
+            AllBooks
+
+
+nextSort : Sort -> Sort
+nextSort srt =
+    case srt of
+        ByTitle ->
+            ByAuthor
+
+        ByAuthor ->
+            BySeries
+
+        BySeries ->
+            ByTitle
+
+
+sortLabel : Sort -> Str
+sortLabel srt =
+    case srt of
+        ByTitle ->
+            " · title ↑"
+
+        ByAuthor ->
+            " · author ↑"
+
+        BySeries ->
+            " · series ↑"
+
+
+sortBooks : Sort -> List Book -> List Book
+sortBooks srt items =
+    List.sortWith (compareBooks srt) items
+
+
+compareBooks : Sort -> Book -> Book -> Order
+compareBooks srt a b =
+    first =
+        case srt of
+            ByTitle ->
+                String.compare (String.toLower a.title) (String.toLower b.title)
+
+            ByAuthor ->
+                String.compare
+                    (String.toLower a.author)
+                    (String.toLower b.author)
+
+            BySeries ->
+                String.compare a.seriesKey b.seriesKey
+
+    case first of
+        EQ ->
+            String.compare (String.toLower a.title) (String.toLower b.title)
+
+        other ->
+            other
+
+
+keepsFilter : Filter -> Book -> Bool
+keepsFilter flt bk =
+    case flt of
+        AllBooks ->
+            True
+
+        MissingLocal ->
+            bk.local == "absent"
+
+        MissingKobo ->
+            bk.kobo == "absent"
+
+        MissingCrossPoint ->
+            bk.crossPoint == "absent"
+
+        OnlyCrossPoint ->
+            bk.local == "absent"
+                && bk.kobo == "absent"
+                && bk.crossPoint /= "absent"
+
+        UnreadableOnly ->
+            bk.unreadable
+
+
+matchesQuery : Str -> Book -> Bool
+matchesQuery rawQuery bk =
+    q =
+        String.toLower rawQuery
+
+    if q == "" then
+        True
+
+    else if String.startsWith "author:" q then
+        String.contains
+            (String.trim (Str.dropPrefix "author:" q))
+            (String.toLower bk.author)
+
+    else if String.startsWith "title:" q then
+        String.contains
+            (String.trim (Str.dropPrefix "title:" q))
+            (String.toLower bk.title)
+
+    else if String.startsWith "series:" q then
+        String.contains
+            (String.trim (Str.dropPrefix "series:" q))
+            (String.toLower bk.series)
+
+    else
+        String.contains q (String.toLower "${bk.title} ${bk.author} ${bk.series}")
+
+
+shown : Model -> List Book
+shown model =
+    model.books
+        |> List.filter (keepsFilter model.activeFilter)
+        |> List.filter (matchesQuery model.query)
+
+
+highlighted : Model -> Maybe Book
+highlighted model =
+    List.drop model.selected (shown model) |> List.head
+
+
+keepSelection : Model -> List Book -> Model
+keepSelection model sorted =
+    before =
+        highlighted model
+
+    next =
+        { model | books = sorted }
+
+    case before of
+        Nothing ->
+            { next | selected = max 0 (min model.selected (List.length (shown next) - 1)) }
+
+        Just prev ->
+            found =
+                findIndex (fn bk = bk.id == prev.id) (shown next)
+
+            { next | selected = Maybe.withDefault 0 found }
+
+
+findIndex : (a -> Bool) -> List a -> Maybe Int
+findIndex pred items =
+    (List.foldl
+        (fn item acc =
+            case acc.found of
+                Just _ ->
+                    { index = acc.index + 1, found = acc.found }
+
+                Nothing ->
+                    if pred item then
+                        { index = acc.index + 1, found = Just acc.index }
+
+                    else
+                        { index = acc.index + 1, found = Nothing }
+        )
+        { index = 0, found = Nothing }
+        items
+    ).found
+
+
+toggleMark : Model -> Model
+toggleMark model =
+    case highlighted model of
+        Nothing ->
+            model
+
+        Just bk ->
+            if List.member bk.id model.marked then
+                { model | marked = List.filter (fn m = m /= bk.id) model.marked }
+
+            else
+                { model | marked = model.marked ++ [bk.id] }
+
+
+toggleAllShown : Model -> Model
+toggleAllShown model =
+    visible =
+        shown model
+
+    visibleIds =
+        List.map (fn bk = bk.id) visible
+
+    allMarked =
+        not (List.isEmpty visibleIds)
+            && List.all (fn bid = List.member bid model.marked) visibleIds
+
+    if allMarked then
+        { model | marked = List.filter (fn m = not (List.member m visibleIds)) model.marked }
+
+    else
+        missing =
+            List.filter (fn bid = not (List.member bid model.marked)) visibleIds
+
+        { model | marked = model.marked ++ missing }
+
+
+-- VIEW
+
+view : Model -> Element Msg
+view model =
+    overlayAttrs =
+        case model.overlay of
+            NoOverlay ->
+                []
+
+            HelpOverlay offset ->
+                [Element.inFront (helpDialog offset)]
+
+            FilterOverlay idx ->
+                [Element.inFront (filterDialog model.activeFilter idx)]
+
+            HistoryOverlay hState ->
+                [Element.inFront (historyDialog hState)]
+
+    visible =
+        shown model
+
+    Element.column
+        ([ Element.width Element.fill
+            , Element.height Element.fill
+            ]
+            ++ overlayAttrs
+        )
+        [ headerView model
+        , toolbarView model visible
+        , listView model visible
+        , detailView model visible
+        , hintsView model
+        , statusView model
+        ]
+
+
+headerView : Model -> Element Msg
+headerView model =
+    Element.row [Element.width Element.fill, Element.spacing 16]
+        [ Element.row []
+            [ Element.el [Font.bold] (Element.text "Crossload")
+            , Element.text " · Books"
+            ]
+        , Element.el [Element.width Element.fill]
+            (Element.row [Element.alignRight, Element.spacing 16]
+                [ pillView "Local" model.places.local
+                , pillView "Kobo" model.places.kobo
+                , pillView "CrossPoint" model.places.crossPoint
+                ]
+            )
+        ]
+
+
+pillView : Str -> PlaceInfo -> Element Msg
+pillView name info =
+    case info.state of
+        "ready" ->
+            warnPart =
+                if info.unreadable > 0 then
+                    [Element.el [Font.color yellow] (Element.text " ⚠${String.fromInt info.unreadable}")]
+
+                else
+                    []
+
+            Element.row []
+                ([ Element.el [Font.color green] (Element.text "● ")
+                    , Element.el [Font.bold] (Element.text name)
+                    , Element.text " ${String.fromInt info.count}"
+                    ]
+                    ++ warnPart
+                )
+
+        "checking" ->
+            Element.row []
+                [ Element.el [Font.color cyan] (Element.text "◌ ")
+                , Element.el [Font.bold] (Element.text name)
+                , Element.text " checking"
+                ]
+
+        "unconfigured" ->
+            Element.text "· ${name} not configured"
+
+        _ ->
+            Element.row []
+                [ Element.el [Font.color yellow] (Element.text "⚠ ")
+                , Element.el [Font.bold] (Element.text name)
+                , Element.el
+                    [Font.color yellow]
+                    (Element.text " ${info.detail}")
+                ]
+
+
+toolbarView : Model -> List Book -> Element Msg
+toolbarView model visible =
+    if model.searching then
+        Input.text
+            [ Element.id "search"
+            , Element.width Element.fill
+            , Events.onKey searchKey
+            ]
+            { onChange = Searched
+            , text = model.query
+            , placeholder = Just (Input.placeholder [] (Element.text "title, author, or author:/title:/series:"))
+            , label =
+                Input.labelLeft
+                    []
+                    (Element.el [Font.color cyan] (Element.text "/"))
+            }
+
+    else
+        queryPart =
+            if model.query == "" then
+                ""
+
+            else
+                " · matching ${model.query}"
+
+        markedPart =
+            if List.isEmpty model.marked then
+                Element.none
+
+            else
+                Element.el [Font.color green] (Element.text "  ✓ ${String.fromInt (List.length model.marked)} marked")
+
+        Element.row [Element.width Element.fill]
+            [ Element.el
+                [Font.bold]
+                (Element.text (filterLabel model.activeFilter))
+            , Element.text "${queryPart}  ${String.fromInt (List.length visible)} of ${String.fromInt (List.length model.books)}${sortLabel model.sort}"
+            , markedPart
+            ]
+
+
+listView : Model -> List Book -> Element Msg
+listView model visible =
+    body =
+        if List.isEmpty visible then
+            emptyText =
+                case model.reading of
+                    Loading ->
+                        "Discovering books…"
+
+                    Broken why ->
+                        "Could not read library: ${why}"
+
+                    Ready ->
+                        if List.isEmpty model.books then
+                            "No books found."
+
+                        else
+                            "No books match this filter or search."
+
+            Element.el [Element.padding 8] (Element.text emptyText)
+
+        else
+            Element.indexedTable
+                [ Element.width Element.fill
+                , Element.height Element.fill
+                , Element.scrollbarY
+                , Element.spacingXY 8 0
+                ]
+                { data = visible
+                , columns =
+                    [ { header = Element.el [Font.bold] (Element.text " ")
+                        , width = Element.px 8
+                        , view =
+                            fn i bk =
+                                mark =
+                                    if List.member bk.id model.marked then
+                                        Element.el
+                                            [Font.color green]
+                                            (Element.text "✓")
+
+                                    else
+                                        Element.text " "
+
+                                rowEl i model mark
+                        }
+                    , { header = Element.el [Font.bold] (Element.text "L K C")
+                        , width = Element.px 40
+                        , view =
+                            fn i bk =
+                                rowEl
+                                    i
+                                    model
+                                    (presenceRow bk (i == model.selected))
+                        }
+                    , { header = Element.el [Font.bold] (Element.text "Title")
+                        , width = Element.fillPortion 3
+                        , view =
+                            fn i bk =
+                                rowEl i model (Element.text bk.title)
+                        }
+                    , { header = Element.el [Font.bold] (Element.text "Author")
+                        , width = Element.fillPortion 2
+                        , view =
+                            fn i bk =
+                                rowEl i model (Element.text bk.author)
+                        }
+                    , { header = Element.el [Font.bold, Font.alignRight] (Element.text "Size")
+                        , width = Element.px 80
+                        , view =
+                            fn i bk =
+                                rowEl
+                                    i
+                                    model
+                                    (Element.el
+                                        [Element.alignRight]
+                                        (Element.text bk.detail)
+                                    )
+                        }
+                    ]
+                }
+
+    Element.el
+        [ Element.width Element.fill
+        , Element.height Element.fill
+        , Border.width 1
+        , Border.title " Books "
+        ]
+        body
+
+
+rowEl : Int -> Model -> Element Msg -> Element Msg
+rowEl i model child =
+    if i == model.selected then
+        Element.el
+            [ Element.width Element.fill
+            , Element.inView
+            , Background.color selBg
+            , Font.color selFg
+            , Font.bold
+            ]
+            child
+
+    else
+        Element.el [Element.width Element.fill] child
+
+
+presenceRow : Book -> Bool -> Element Msg
+presenceRow bk selected =
+    Element.row [Element.spacing 8]
+        [ placeGlyph bk.local selected
+        , placeGlyph bk.kobo selected
+        , placeGlyph bk.crossPoint selected
+        ]
+
+
+placeGlyph : Str -> Bool -> Element Msg
+placeGlyph st selected =
+    case st of
+        "present" ->
+            if selected then
+                Element.text "●"
+
+            else
+                Element.el [Font.color green] (Element.text "●")
+
+        "optimized" ->
+            if selected then
+                Element.text "◐"
+
+            else
+                Element.el [Font.color yellow] (Element.text "◐")
+
+        "broken" ->
+            if selected then
+                Element.text "✗"
+
+            else
+                Element.el [Font.color red] (Element.text "✗")
+
+        _ ->
+            Element.text "·"
+
+
+detailView : Model -> List Book -> Element Msg
+detailView model visible =
+    case List.drop model.selected visible |> List.head of
+        Nothing ->
+            Element.none
+
+        Just bk ->
+            title =
+                if bk.author == "" then
+                    " ${bk.title} "
+
+                else
+                    " ${bk.title} · ${bk.author} "
+
+            sourceColor =
+                if bk.optimized then
+                    yellow
+
+                else if bk.unreadable then
+                    red
+
+                else
+                    green
+
+            seriesRow =
+                if bk.series == "" then
+                    []
+
+                else
+                    [Element.row [Element.spacing 8]
+                        [ Element.el [Font.bold] (Element.text "Series  ")
+                        , Element.text bk.series
+                        ]
+                    ]
+
+            Element.column
+                [ Element.width Element.fill
+                , Border.width 1
+                , Border.title title
+                , Element.paddingXY 8 0
+                ]
+                ([ Element.row [Element.spacing 8]
+                    [ Element.el [Font.bold] (Element.text "Source  ")
+                    , Element.el [Font.color sourceColor] (Element.text "${bk.preferredPlace} · ${bk.preferredFormat}")
+                    , Element.text " · ${bk.detail}"
+                    ]
+                    , Element.row [Element.spacing 8]
+                        [ Element.el [Font.bold] (Element.text "Path    ")
+                        , Element.text bk.preferredPath
+                        ]
+                    ]
+                    ++ seriesRow
+                )
+
+
+hintsView : Model -> Element Msg
+hintsView model =
+    line =
+        case model.overlay of
+            HelpOverlay _ ->
+                "↑/↓ scroll   ?/Esc close"
+
+            FilterOverlay _ ->
+                "↑/↓ Enter   1-6 pick   Esc cancel"
+
+            HistoryOverlay _ ->
+                "Esc close"
+
+            NoOverlay ->
+                "? help   space mark   / search   f filter   s sort   r refresh   h history   q quit"
+
+    Element.el [Element.width Element.fill, Font.color cyan] (Element.text line)
+
+
+statusView : Model -> Element Msg
+statusView model =
+    case model.reading of
+        Loading ->
+            frame =
+                spinnerFrame model.tick
+
+            Element.row []
+                [ Element.el [Font.color cyan] (Element.text "${frame} ")
+                , Element.text model.status
+                ]
+
+        Broken _ ->
+            Element.el [Font.color red] (Element.text "✗ ${model.status}")
+
+        Ready ->
+            Element.text "· ${model.status}"
+
+
+spinnerFrame : Int -> Str
+spinnerFrame n =
+    case modBy 10 n of
+        0 ->
+            "⠋"
+
+        1 ->
+            "⠙"
+
+        2 ->
+            "⠹"
+
+        3 ->
+            "⠸"
+
+        4 ->
+            "⠼"
+
+        5 ->
+            "⠴"
+
+        6 ->
+            "⠦"
+
+        7 ->
+            "⠧"
+
+        8 ->
+            "⠇"
+
+        _ ->
+            "⠏"
+
+
+-- OVERLAYS
+
+helpDialog : Int -> Element Msg
+helpDialog offset =
+    lines =
+        List.drop offset helpLines
+            |> List.map Element.text
+
+    Element.column
+        [ Element.centerX
+        , Element.centerY
+        , Element.width (Element.maximum 688 Element.fill)
+        , Border.width 1
+        , Border.title " Help · ↑/↓ scroll · ?/Esc close "
+        , Background.color panelBg
+        , Element.paddingXY 8 0
+        ]
+        lines
+
+
+filterDialog : Filter -> Int -> Element Msg
+filterDialog active cursor =
+    rows =
+        List.indexedMap
+            (fn i flt =
+                check =
+                    if flt == active then
+                        " ✓"
+
+                    else
+                        ""
+
+                label =
+                    "${String.fromInt (i + 1)}  ${filterLabel flt}${check}"
+
+                if i == cursor then
+                    Element.el
+                        [ Element.width Element.fill
+                        , Background.color selBg
+                        , Font.color selFg
+                        ]
+                        (Element.text label)
+
+                else
+                    Element.el [Element.width Element.fill] (Element.text label)
+            )
+            allFilters
+
+    Element.column
+        [ Element.centerX
+        , Element.centerY
+        , Element.width (Element.maximum 416 Element.fill)
+        , Border.width 1
+        , Border.title " Filter · ↑/↓ Enter · Esc cancel "
+        , Background.color panelBg
+        , Element.paddingXY 8 0
+        ]
+        rows
+
+
+historyDialog : HistoryState -> Element Msg
+historyDialog state =
+    body =
+        case state of
+            HistoryLoading ->
+                [Element.text "Reading history…"]
+
+            HistoryFailed why ->
+                [Element.el [Font.color red] (Element.text "Could not read history: ${why}")]
+
+            HistoryLoaded items ->
+                if List.isEmpty items then
+                    [Element.text "Nothing copied yet, or the record has not been kept."]
+
+                else
+                    List.map
+                        (fn h =
+                            outcomeEl =
+                                if h.ok then
+                                    Element.el
+                                        [Font.color green]
+                                        (Element.text "copied")
+
+                                else
+                                    Element.el
+                                        [Font.color red]
+                                        (Element.text "failed: ${h.detail}")
+
+                            Element.row
+                                [ Element.width Element.fill
+                                , Element.spacing 16
+                                ]
+                                [ Element.text h.stamp
+                                , Element.el
+                                    [ Element.width Element.fill
+                                    , Font.bold
+                                    ]
+                                    (Element.text h.title)
+                                , Element.text h.to
+                                , outcomeEl
+                                ]
+                        )
+                        items
+
+    Element.column
+        [ Element.centerX
+        , Element.centerY
+        , Element.width (Element.maximum 704 Element.fill)
+        , Border.width 1
+        , Border.title " Copied lately · Esc close "
+        , Background.color panelBg
+        , Element.paddingXY 8 0
+        ]
+        body
+
+
+helpLines : List Str
+helpLines =
+    [ "Navigate: arrows or j/k; Home/End; Page Up/Down"
+    , "Space       Mark or unmark the highlighted book"
+    , "a           Mark or clear all books shown by the current filter"
+    , "/           Search titles and authors; Esc/Enter keep query; Ctrl+U clears"
+    , "            author: title: series: search one field on its own"
+    , "f           Open filters; arrows + Enter or 1-6 select"
+    , "s           Sort by title, then author, then series (ascending)"
+    , "h           What was copied lately, and whether it arrived"
+    , "r           Refresh connected locations"
+    , "q / Ctrl+C  Quit"
+    , ""
+    , "L / K / C   Local / Kobo / CrossPoint"
+    , "● original   ◐ optimized device copy   · absent   ✗ unreadable"
+    , "Marked books stay marked when hidden by a filter or search."
+    ]
+
+
+-- COLOURS
+
+green : Element.Color
+green =
+    Element.rgb255 0 205 0
+
+
+yellow : Element.Color
+yellow =
+    Element.rgb255 205 205 0
+
+
+red : Element.Color
+red =
+    Element.rgb255 205 0 0
+
+
+cyan : Element.Color
+cyan =
+    Element.rgb255 0 205 205
+
+
+panelBg : Element.Color
+panelBg =
+    Element.rgb255 20 20 35
+
+
+selBg : Element.Color
+selBg =
+    Element.rgb255 220 220 220
+
+
+selFg : Element.Color
+selFg =
+    Element.rgb255 15 15 20

@@ -1,0 +1,16 @@
+[package]
+name = "crossload-ui"
+description = "Compiled punk TUI library (../../src/Main.punk) for crossload's read-only catalog view."
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Library only: the Rust host owns `main` and all native capabilities.
+[lib]
+path = "src/lib.rs"
+
+# Local path to ../punk while v0.1.10 (with Element.table and overlays) is unreleased.
+# ambit is pinned to the same commit as the workspace Cargo.toml.
+[dependencies]
+ambit-caps = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }
+punk-tui = { path = "../../../../punk/platforms/tui/host" }

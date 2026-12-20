@@ -1,0 +1,28 @@
+[package]
+name = "crossload-punk-host"
+description = "Standalone host adapter and sim tests for crossload's punk-lang read-only catalog TUI (PR 1)."
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Kept outside the root Cargo workspace while eelcoh/punk v0.1.10 (Element.table + overlays)
+# is unreleased, so default crossload CI stays green without needing ../punk.
+[workspace]
+
+[dependencies]
+ambit-caps = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }
+ambit-caps-dir = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }
+crossload = { path = "../../apps/crossload" }
+crossload-ui = { path = "../.punk/host" }
+punk-tui = { path = "../../../punk/platforms/tui/host" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-width = "0.2"
+
+[dev-dependencies]
+ambit-caps-sim = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }
+ambit-tui = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }
+ambit-tui-sim = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }
+crossload-adobe = { path = "../../caps/adobe" }
+crossload-kobo = { path = "../../caps/kobo" }
+zip = { version = "2", default-features = false, features = ["deflate"] }

@@ -1,0 +1,19 @@
+[app]
+name = "crossload-ui"
+platform = "tui"
+main = "src/Main.punk"
+
+[packages]
+Json = "json"
+
+[capabilities]
+clock = true
+random = false
+log = false
+kv = false
+files = "none"
+
+[tui.commands]
+"catalog.refresh" = {}
+"catalog.page" = {}
+"history.read" = {}
