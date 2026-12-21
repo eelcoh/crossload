@@ -1,0 +1,81 @@
+module EditState exposing (DialogState(..), Form, emptyForm, fieldId, setField)
+
+
+{-| Pure state and field helpers for the metadata edit dialog (`e`).
+
+`Form` stays as a flat field on `Main.Model` rather than inside `DialogState`
+to avoid the Roc RC double-free tracked in `eelcoh/punk#338`.
+-}
+
+type alias Form =
+    { generation : Int
+    , bookId : Str
+    , bookTitle : Str
+    , title : Str
+    , author : Str
+    , series : Str
+    , seriesIndex : Str
+    , message : Str
+    , saving : Bool
+    }
+
+
+type DialogState
+    = EditLoading
+    | EditFailed Str
+    | EditOpen
+
+
+emptyForm : Form
+emptyForm =
+    { generation = 0
+    , bookId = ""
+    , bookTitle = ""
+    , title = ""
+    , author = ""
+    , series = ""
+    , seriesIndex = ""
+    , message = ""
+    , saving = False
+    }
+
+
+fieldId : Int -> Str
+fieldId idx =
+    case idx of
+        0 ->
+            "edit-title"
+
+        1 ->
+            "edit-author"
+
+        2 ->
+            "edit-series"
+
+        3 ->
+            "edit-index"
+
+        4 ->
+            "edit-save"
+
+        _ ->
+            "edit-cancel"
+
+
+setField : Int -> Str -> Form -> Form
+setField idx val form =
+    case idx of
+        0 ->
+            { form | title = val, message = "" }
+
+        1 ->
+            { form | author = val, message = "" }
+
+        2 ->
+            { form | series = val, message = "" }
+
+        3 ->
+            { form | seriesIndex = val, message = "" }
+
+        _ ->
+            form

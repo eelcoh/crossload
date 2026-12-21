@@ -90,7 +90,7 @@ jobs:
         run: |
           export PUNK="$PWD/../punk/zig-out/bin/punk"
           export PUNK_VERSION_PIN="$("$PUNK" --version | head -n 1)"
-          "$PUNK" fmt --check ui/src/Main.punk
+          "$PUNK" fmt --check ui/src/*.punk
           "$PUNK" check --json ui/src/Main.punk | jq -e '.errors == 0 and .warnings == 0'
           cargo fmt --manifest-path ui/host/Cargo.toml -- --check
           cargo clippy --locked --all-targets --manifest-path ui/host/Cargo.toml -- -D warnings

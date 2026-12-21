@@ -12,35 +12,25 @@ import Platform.Border
 import Platform.Events
 import Platform.Input
 import Json.Decode as D
-import Json.Encode as E
+import Catalog
+import Codec
+import EditState
+import Help
 
 
-{-| Crossload's catalog, copy, ACSM fulfilment, and card-delete terminal
-interface, ported to punk-lang (`platform "tui"`, ADR 0027 & ADR 0028).
+{-| Crossload's catalog, copy, ACSM fulfilment, card-delete, and metadata edit
+terminal interface, ported to punk-lang (`platform "tui"`, ADR 0027 & ADR 0028).
 
-Host commands (`ui/punk.toml`):
+Module layout:
 
-- `catalog.refresh` (serial): takes a fresh snapshot across the wired places
-  (Local, Kobo, CrossPoint) and returns its generation ID and place pills.
-- `catalog.page`: returns one page of entries (`from`, `generation`) with
-  opaque IDs (`bN` books, `aN` ACSM requests), keeping replies under 64 KiB.
-- `history.read`: returns recent copy records (newest first).
-- `books.plan`: evaluates destination eligibility and free space for selected
-  IDs before opening the copy dialog.
-- `books.copy` (job, serial): copies selected books or fulfils an ACSM request
-  one at a time, streaming progress and supporting cancellation between books.
-- `books.copies`: lists up to 9 copies of one book with opaque `cN` IDs and
-  card-only deletion eligibility.
-- `books.remove` (job, serial): deletes a confirmed mounted reader card copy
-  after host-side safety checks and SHA-256 verification.
-
-Keys: arrows or `j`/`k`, `Home`/`End`, `Page Up`/`Page Down` navigate;
-`Enter` chooses a copy destination; `d` inspects copies / deletes a card copy;
-`Space` marks/unmarks; `a` marks or clears all shown; `s` cycles sort (title,
-author, series); `/` searches (`author:`, `title:`, `series:`); `f` opens the
-filter menu (`1`-`6`, arrows + Enter); `h` opens copy history; `?` opens
-scrollable help; `r` refreshes; `Esc` stops a running copy or quits;
-`q`/`Ctrl+C` quit (waiting for active work to finish).
+- `Main.punk` — Elm Architecture wiring, `Platform.Command` declarations, and
+  `Platform.Element` views/overlays (kept here until `eelcoh/punk#339` enables
+  `Platform.*` imports in sibling modules).
+- `Catalog.punk` — pure catalog types, filtering, sorting, search, and marking.
+- `Codec.punk` — DTO types and JSON encoders/decoders for host commands.
+- `EditState.punk` — pure metadata edit state and field helpers (`Edit.Form`
+  stays flat on `Model` due to `eelcoh/punk#338`).
+- `Help.punk` — help text, spinner frames, and status classification.
 -}
 
 main =
@@ -48,152 +38,6 @@ main =
 
 
 -- MODEL
-
-type alias PlaceInfo =
-    { state : Str
-    , count : Int
-    , unreadable : Int
-    , detail : Str
-    }
-
-
-type alias PlaceStatuses =
-    { local : PlaceInfo
-    , kobo : PlaceInfo
-    , crossPoint : PlaceInfo
-    }
-
-
-type alias Book =
-    { id : Str
-    , title : Str
-    , author : Str
-    , series : Str
-    , seriesKey : Str
-    , kind : Str
-    , detail : Str
-    , local : Str
-    , kobo : Str
-    , crossPoint : Str
-    , unreadable : Bool
-    , optimized : Bool
-    , preferredPlace : Str
-    , preferredFormat : Str
-    , pathLabel : Str
-    }
-
-
-type alias HistoryEntry =
-    { stamp : Str
-    , title : Str
-    , to : Str
-    , ok : Bool
-    , detail : Str
-    }
-
-
-type alias RefreshReply =
-    { generation : Int
-    , total : Int
-    , places : PlaceStatuses
-    }
-
-
-type alias PageReply =
-    { generation : Int
-    , more : Bool
-    , places : PlaceStatuses
-    , items : List Book
-    }
-
-
-type alias DestinationInfo =
-    { key : Str
-    , place : Str
-    , label : Str
-    , status : Str
-    , hint : Str
-    , reason : Str
-    , roomLabel : Str
-    , roomShort : Bool
-    }
-
-
-type alias CopyPlan =
-    { generation : Int
-    , ids : List Str
-    , title : Str
-    , header : Str
-    , destinations : List DestinationInfo
-    }
-
-
-type alias CopyAsk =
-    { place : Str
-    , label : Str
-    , reason : Str
-    }
-
-
-type alias CopyProgress =
-    { done : Int
-    , total : Int
-    , text : Str
-    }
-
-
-type alias CopyOutcome =
-    { summary : Str
-    }
-
-
-type alias CopyInfo =
-    { copyId : Str
-    , place : Str
-    , sizeLabel : Str
-    , state : Str
-    , pathLabel : Str
-    , canDelete : Bool
-    , blockShort : Str
-    , blockReason : Str
-    }
-
-
-type alias CopiesInfo =
-    { generation : Int
-    , bookId : Str
-    , title : Str
-    , copies : List CopyInfo
-    }
-
-
-type alias RemoveProgress =
-    { text : Str
-    }
-
-
-type alias EditDraft =
-    { generation : Int
-    , bookId : Str
-    , title : Str
-    , author : Str
-    , series : Str
-    , seriesIndex : Str
-    }
-
-
-type alias EditForm =
-    { generation : Int
-    , bookId : Str
-    , bookTitle : Str
-    , title : Str
-    , author : Str
-    , series : Str
-    , seriesIndex : Str
-    , message : Str
-    , saving : Bool
-    }
-
 
 type Reading
     = Loading
@@ -208,43 +52,22 @@ type BusyState
     | Editing
 
 
-type Sort
-    = ByTitle
-    | ByAuthor
-    | BySeries
-
-
-type Filter
-    = AllBooks
-    | MissingLocal
-    | MissingKobo
-    | MissingCrossPoint
-    | OnlyCrossPoint
-    | UnreadableOnly
-
-
 type HistoryState
     = HistoryLoading
-    | HistoryLoaded (List HistoryEntry)
+    | HistoryLoaded (List Codec.HistoryEntry)
     | HistoryFailed Str
 
 
 type CopyDialogState
     = CopyLoading
     | CopyFailed Str
-    | CopyReady CopyPlan (Maybe CopyAsk)
+    | CopyReady Codec.CopyPlan (Maybe Codec.CopyAsk)
 
 
 type CopiesDialogState
     = CopiesLoading
     | CopiesFailed Str
-    | CopiesReady CopiesInfo (Maybe CopyInfo)
-
-
-type EditDialogState
-    = EditLoading
-    | EditFailed Str
-    | EditOpen
+    | CopiesReady Codec.CopiesInfo (Maybe Codec.CopyInfo)
 
 
 type Overlay
@@ -254,73 +77,49 @@ type Overlay
     | HistoryOverlay HistoryState
     | CopyOverlay CopyDialogState
     | CopiesOverlay CopiesDialogState
-    | EditOverlay EditDialogState
+    | EditOverlay EditState.DialogState
 
 
 type alias Model =
-    { books : List Book
-    , places : PlaceStatuses
+    { books : List Catalog.Book
+    , places : Catalog.PlaceStatuses
     , generation : Int
     , reading : Reading
     , busy : BusyState
     , pendingOutcome : Maybe Str
     , pendingRefresh : Bool
     , pendingQuit : Bool
-    , sort : Sort
-    , activeFilter : Filter
+    , sort : Catalog.Sort
+    , activeFilter : Catalog.Filter
     , query : Str
     , searching : Bool
     , selected : Int
     , marked : List Str
     , overlay : Overlay
-    , edit : EditForm
+    , edit : EditState.Form
     , tick : Int
     , status : Str
     }
 
 
-emptyEditForm : EditForm
-emptyEditForm =
-    { generation = 0
-    , bookId = ""
-    , bookTitle = ""
-    , title = ""
-    , author = ""
-    , series = ""
-    , seriesIndex = ""
-    , message = ""
-    , saving = False
-    }
-
-
-emptyPlace : PlaceInfo
-emptyPlace =
-    { state = "checking", count = 0, unreadable = 0, detail = "" }
-
-
-emptyPlaces : PlaceStatuses
-emptyPlaces =
-    { local = emptyPlace, kobo = emptyPlace, crossPoint = emptyPlace }
-
-
 init : (Model, Cmd Msg)
 init =
     ( { books = []
-        , places = emptyPlaces
+        , places = Catalog.emptyPlaces
         , generation = 0
         , reading = Loading
         , busy = NotBusy
         , pendingOutcome = Nothing
         , pendingRefresh = False
         , pendingQuit = False
-        , sort = ByTitle
-        , activeFilter = AllBooks
+        , sort = Catalog.ByTitle
+        , activeFilter = Catalog.AllBooks
         , query = ""
         , searching = False
         , selected = 0
         , marked = []
         , overlay = NoOverlay
-        , edit = emptyEditForm
+        , edit = EditState.emptyForm
         , tick = 0
         , status = "Discovering books…"
         }
@@ -330,396 +129,69 @@ init =
 
 -- COMMANDS
 
-refreshCmd : Command () RefreshReply
+refreshCmd : Command () Codec.RefreshReply
 refreshCmd =
     Command.define
         "catalog.refresh"
-        (fn _ = "{}")
-        (D.parse refreshDecoder)
+        (fn _ = Codec.emptyObj ())
+        (D.parse Codec.refreshDecoder)
 
 
-pageCmd : Command { generation : Int, from : Int } PageReply
+pageCmd : Command { generation : Int, from : Int } Codec.PageReply
 pageCmd =
-    Command.define
-        "catalog.page"
-        (fn req =
-            E.encode 0
-                (E.object
-                    [ ("generation", E.int req.generation)
-                    , ("from", E.int req.from)
-                    ]
-                )
-        )
-        (D.parse pageDecoder)
+    Command.define "catalog.page" Codec.pageReq (D.parse Codec.pageDecoder)
 
 
-historyCmd : Command () (List HistoryEntry)
+historyCmd : Command () (List Codec.HistoryEntry)
 historyCmd =
     Command.define
         "history.read"
-        (fn _ = "{}")
-        (D.parse (D.field "entries" (D.list historyDecoder)))
+        (fn _ = Codec.emptyObj ())
+        (D.parse Codec.historyDecoder)
 
 
-copyPlanCmd : Command { generation : Int, ids : List Str } CopyPlan
+copyPlanCmd : Command { generation : Int, ids : List Str } Codec.CopyPlan
 copyPlanCmd =
-    Command.define
-        "books.plan"
-        (fn req =
-            E.encode 0
-                (E.object
-                    [ ("generation", E.int req.generation)
-                    , ("ids", E.list E.string req.ids)
-                    ]
-                )
-        )
-        (D.parse copyPlanDecoder)
+    Command.define "books.plan" Codec.planReq (D.parse Codec.copyPlanDecoder)
 
 
-copyJob : Command.Job { generation : Int, ids : List Str, target : Str, confirmPoor : Bool } CopyProgress CopyOutcome
+copyJob : Command.Job { generation : Int, ids : List Str, target : Str, confirmPoor : Bool } Codec.CopyProgress Codec.CopyOutcome
 copyJob =
     Command.job
         "books.copy"
-        (fn req =
-            E.encode 0
-                (E.object
-                    [ ("generation", E.int req.generation)
-                    , ("ids", E.list E.string req.ids)
-                    , ("target", E.string req.target)
-                    , ("confirmPoor", E.bool req.confirmPoor)
-                    ]
-                )
-        )
-        (D.parse copyProgressDecoder)
-        (D.parse copyOutcomeDecoder)
+        Codec.copyReq
+        (D.parse Codec.copyProgressDecoder)
+        (D.parse Codec.copyOutcomeDecoder)
 
 
-copiesCmd : Command { generation : Int, id : Str } CopiesInfo
+copiesCmd : Command { generation : Int, id : Str } Codec.CopiesInfo
 copiesCmd =
-    Command.define
-        "books.copies"
-        (fn req =
-            E.encode 0
-                (E.object
-                    [ ("generation", E.int req.generation)
-                    , ("id", E.string req.id)
-                    ]
-                )
-        )
-        (D.parse copiesDecoder)
+    Command.define "books.copies" Codec.copiesReq (D.parse Codec.copiesDecoder)
 
 
-removeJob : Command.Job { generation : Int, id : Str, copyId : Str } RemoveProgress CopyOutcome
+removeJob : Command.Job { generation : Int, id : Str, copyId : Str } Codec.RemoveProgress Codec.CopyOutcome
 removeJob =
     Command.job
         "books.remove"
-        (fn req =
-            E.encode 0
-                (E.object
-                    [ ("generation", E.int req.generation)
-                    , ("id", E.string req.id)
-                    , ("copyId", E.string req.copyId)
-                    ]
-                )
-        )
-        (D.parse removeProgressDecoder)
-        (D.parse copyOutcomeDecoder)
+        Codec.removeReq
+        (D.parse Codec.removeProgressDecoder)
+        (D.parse Codec.copyOutcomeDecoder)
 
 
-editOpenCmd : Command { generation : Int, id : Str } EditDraft
+editOpenCmd : Command { generation : Int, id : Str } Codec.EditDraft
 editOpenCmd =
     Command.define
         "books.edit.open"
-        (fn req =
-            E.encode 0
-                (E.object
-                    [ ("generation", E.int req.generation)
-                    , ("id", E.string req.id)
-                    ]
-                )
-        )
-        (D.parse editDraftDecoder)
+        Codec.editOpenReq
+        (D.parse Codec.editDraftDecoder)
 
 
-editSaveCmd : Command { generation : Int, id : Str, title : Str, author : Str, series : Str, seriesIndex : Str } CopyOutcome
+editSaveCmd : Command { generation : Int, id : Str, title : Str, author : Str, series : Str, seriesIndex : Str } Codec.CopyOutcome
 editSaveCmd =
     Command.define
         "books.edit.save"
-        (fn req =
-            E.encode 0
-                (E.object
-                    [ ("generation", E.int req.generation)
-                    , ("id", E.string req.id)
-                    , ("title", E.string req.title)
-                    , ("author", E.string req.author)
-                    , ("series", E.string req.series)
-                    , ("seriesIndex", E.string req.seriesIndex)
-                    ]
-                )
-        )
-        (D.parse copyOutcomeDecoder)
-
-
-placeDecoder : D.Decoder PlaceInfo
-placeDecoder =
-    D.map4
-        (fn st cnt unrd det =
-            { state = st, count = cnt, unreadable = unrd, detail = det }
-        )
-        (D.field "state" D.string)
-        (D.field "count" D.int)
-        (D.field "unreadable" D.int)
-        (D.field "detail" D.string)
-
-
-placesDecoder : D.Decoder PlaceStatuses
-placesDecoder =
-    D.map3
-        (fn loc kob cp =
-            { local = loc, kobo = kob, crossPoint = cp }
-        )
-        (D.field "local" placeDecoder)
-        (D.field "kobo" placeDecoder)
-        (D.field "crossPoint" placeDecoder)
-
-
-refreshDecoder : D.Decoder RefreshReply
-refreshDecoder =
-    D.map3
-        (fn gen tot pls =
-            { generation = gen, total = tot, places = pls }
-        )
-        (D.field "generation" D.int)
-        (D.field "total" D.int)
-        (D.field "places" placesDecoder)
-
-
-pageDecoder : D.Decoder PageReply
-pageDecoder =
-    D.map4
-        (fn gen more pls items =
-            { generation = gen, more = more, places = pls, items = items }
-        )
-        (D.field "generation" D.int)
-        (D.field "more" D.bool)
-        (D.field "places" placesDecoder)
-        (D.field "books" (D.list bookDecoder))
-
-
-bookDecoder : D.Decoder Book
-bookDecoder =
-    D.map5
-        (fn bid tit auth ser sk =
-            { id = bid
-            , title = tit
-            , author = auth
-            , series = ser
-            , seriesKey = sk
-            }
-        )
-        (D.field "id" D.string)
-        (D.field "title" D.string)
-        (D.field "author" D.string)
-        (D.field "series" D.string)
-        (D.field "seriesKey" D.string)
-        |> D.andThen
-            (fn b1 =
-                D.map5
-                    (fn knd det loc kob cp =
-                        { b1 = b1
-                        , kind = knd
-                        , detail = det
-                        , local = loc
-                        , kobo = kob
-                        , crossPoint = cp
-                        }
-                    )
-                    (D.field "kind" D.string)
-                    (D.field "detail" D.string)
-                    (D.field "local" D.string)
-                    (D.field "kobo" D.string)
-                    (D.field "crossPoint" D.string)
-            )
-        |> D.andThen
-            (fn b2 =
-                D.map5
-                    (fn unrd opt pp pf ppath =
-                        { id = b2.b1.id
-                        , title = b2.b1.title
-                        , author = b2.b1.author
-                        , series = b2.b1.series
-                        , seriesKey = b2.b1.seriesKey
-                        , kind = b2.kind
-                        , detail = b2.detail
-                        , local = b2.local
-                        , kobo = b2.kobo
-                        , crossPoint = b2.crossPoint
-                        , unreadable = unrd
-                        , optimized = opt
-                        , preferredPlace = pp
-                        , preferredFormat = pf
-                        , pathLabel = ppath
-                        }
-                    )
-                    (D.field "unreadable" D.bool)
-                    (D.field "optimized" D.bool)
-                    (D.field "preferredPlace" D.string)
-                    (D.field "preferredFormat" D.string)
-                    (D.field "pathLabel" D.string)
-            )
-
-
-historyDecoder : D.Decoder HistoryEntry
-historyDecoder =
-    D.map5
-        (fn ts tit dest okFlag det =
-            { stamp = ts, title = tit, to = dest, ok = okFlag, detail = det }
-        )
-        (D.field "stamp" D.string)
-        (D.field "title" D.string)
-        (D.field "to" D.string)
-        (D.field "ok" D.bool)
-        (D.field "detail" D.string)
-
-
-destinationDecoder : D.Decoder DestinationInfo
-destinationDecoder =
-    D.map4
-        (fn key place label st =
-            { key = key, place = place, label = label, status = st }
-        )
-        (D.field "key" D.string)
-        (D.field "place" D.string)
-        (D.field "label" D.string)
-        (D.field "status" D.string)
-        |> D.andThen
-            (fn d1 =
-                D.map4
-                    (fn hnt rsn rLbl rShort =
-                        { key = d1.key
-                        , place = d1.place
-                        , label = d1.label
-                        , status = d1.status
-                        , hint = hnt
-                        , reason = rsn
-                        , roomLabel = rLbl
-                        , roomShort = rShort
-                        }
-                    )
-                    (D.field "hint" D.string)
-                    (D.field "reason" D.string)
-                    (D.field "roomLabel" D.string)
-                    (D.field "roomShort" D.bool)
-            )
-
-
-copyPlanDecoder : D.Decoder CopyPlan
-copyPlanDecoder =
-    D.map5
-        (fn gen ids tit hdr dests =
-            { generation = gen
-            , ids = ids
-            , title = tit
-            , header = hdr
-            , destinations = dests
-            }
-        )
-        (D.field "generation" D.int)
-        (D.field "ids" (D.list D.string))
-        (D.field "title" D.string)
-        (D.field "header" D.string)
-        (D.field "destinations" (D.list destinationDecoder))
-
-
-copyProgressDecoder : D.Decoder CopyProgress
-copyProgressDecoder =
-    D.map3
-        (fn dn tot txt =
-            { done = dn, total = tot, text = txt }
-        )
-        (D.field "done" D.int)
-        (D.field "total" D.int)
-        (D.field "text" D.string)
-
-
-copyOutcomeDecoder : D.Decoder CopyOutcome
-copyOutcomeDecoder =
-    D.map (fn s = { summary = s }) (D.field "summary" D.string)
-
-
-copyInfoDecoder : D.Decoder CopyInfo
-copyInfoDecoder =
-    D.map4
-        (fn cid place sz st =
-            { copyId = cid, place = place, sizeLabel = sz, state = st }
-        )
-        (D.field "copyId" D.string)
-        (D.field "place" D.string)
-        (D.field "sizeLabel" D.string)
-        (D.field "state" D.string)
-        |> D.andThen
-            (fn c1 =
-                D.map4
-                    (fn pl canDel bShort bReason =
-                        { copyId = c1.copyId
-                        , place = c1.place
-                        , sizeLabel = c1.sizeLabel
-                        , state = c1.state
-                        , pathLabel = pl
-                        , canDelete = canDel
-                        , blockShort = bShort
-                        , blockReason = bReason
-                        }
-                    )
-                    (D.field "pathLabel" D.string)
-                    (D.field "canDelete" D.bool)
-                    (D.field "blockShort" D.string)
-                    (D.field "blockReason" D.string)
-            )
-
-
-copiesDecoder : D.Decoder CopiesInfo
-copiesDecoder =
-    D.map4
-        (fn gen bid tit cps =
-            { generation = gen, bookId = bid, title = tit, copies = cps }
-        )
-        (D.field "generation" D.int)
-        (D.field "bookId" D.string)
-        (D.field "title" D.string)
-        (D.field "copies" (D.list copyInfoDecoder))
-
-
-removeProgressDecoder : D.Decoder RemoveProgress
-removeProgressDecoder =
-    D.map (fn txt = { text = txt }) (D.field "text" D.string)
-
-
-editDraftDecoder : D.Decoder EditDraft
-editDraftDecoder =
-    D.map4
-        (fn gen bid tit auth =
-            { generation = gen, bookId = bid, title = tit, author = auth }
-        )
-        (D.field "generation" D.int)
-        (D.field "bookId" D.string)
-        (D.field "title" D.string)
-        (D.field "author" D.string)
-        |> D.andThen
-            (fn d1 =
-                D.map2
-                    (fn ser idx =
-                        { generation = d1.generation
-                        , bookId = d1.bookId
-                        , title = d1.title
-                        , author = d1.author
-                        , series = ser
-                        , seriesIndex = idx
-                        }
-                    )
-                    (D.field "series" D.string)
-                    (D.field "seriesIndex" D.string)
-            )
+        Codec.editSaveReq
+        (D.parse Codec.copyOutcomeDecoder)
 
 
 errorText : Command.Error -> Str
@@ -739,15 +211,15 @@ errorText err =
 
 type Msg
     = Pressed Tui.Key
-    | GotRefresh (Result RefreshReply Command.Error)
-    | GotPage (Result PageReply Command.Error)
-    | GotHistory (Result (List HistoryEntry) Command.Error)
-    | GotCopyPlan (Result CopyPlan Command.Error)
-    | GotCopy (Command.Update CopyProgress CopyOutcome)
-    | GotCopies (Result CopiesInfo Command.Error)
-    | GotRemove (Command.Update RemoveProgress CopyOutcome)
-    | GotEditDraft (Result EditDraft Command.Error)
-    | GotEditSaved (Result CopyOutcome Command.Error)
+    | GotRefresh (Result Codec.RefreshReply Command.Error)
+    | GotPage (Result Codec.PageReply Command.Error)
+    | GotHistory (Result (List Codec.HistoryEntry) Command.Error)
+    | GotCopyPlan (Result Codec.CopyPlan Command.Error)
+    | GotCopy (Command.Update Codec.CopyProgress Codec.CopyOutcome)
+    | GotCopies (Result Codec.CopiesInfo Command.Error)
+    | GotRemove (Command.Update Codec.RemoveProgress Codec.CopyOutcome)
+    | GotEditDraft (Result Codec.EditDraft Command.Error)
+    | GotEditSaved (Result Codec.CopyOutcome Command.Error)
     | EditChanged Int Str
     | FocusEditField Int
     | SaveEdit
@@ -765,6 +237,35 @@ subscriptions model =
 
     else
         Sub.onKey Pressed
+
+
+shown : Model -> List Catalog.Book
+shown model =
+    Catalog.shown model.activeFilter model.query model.books
+
+
+highlighted : Model -> Maybe Catalog.Book
+highlighted model =
+    Catalog.highlighted model.selected (shown model)
+
+
+keepSelection : Model -> List Catalog.Book -> Model
+keepSelection model sorted =
+    before =
+        highlighted model
+
+    next =
+        { model | books = sorted }
+
+    case before of
+        Nothing ->
+            { next | selected = max 0 (min model.selected (List.length (shown next) - 1)) }
+
+        Just prev ->
+            found =
+                Catalog.findIndex (fn bk = bk.id == prev.id) (shown next)
+
+            { next | selected = Maybe.withDefault 0 found }
 
 
 startRefresh : Str -> Model -> (Model, Cmd Msg)
@@ -875,7 +376,7 @@ update msg model =
                     List.length combined
 
                 sorted =
-                    sortBooks model.sort combined
+                    Catalog.sortBooks model.sort combined
 
                 if pg.more then
                     ( { model
@@ -1079,7 +580,10 @@ update msg model =
                         , saving = False
                         }
 
-                    ( { model | overlay = EditOverlay EditOpen, edit = form }
+                    ( { model
+                        | overlay = EditOverlay EditState.EditOpen
+                        , edit = form
+                        }
                     , Cmd.focus "edit-title"
                     )
 
@@ -1089,7 +593,7 @@ update msg model =
         GotEditDraft (Err err) ->
             case model.overlay of
                 EditOverlay _ ->
-                    ( { model | overlay = EditOverlay (EditFailed (errorText err)) }
+                    ( { model | overlay = EditOverlay (EditState.EditFailed (errorText err)) }
                     , Cmd.none
                     )
 
@@ -1131,12 +635,12 @@ update msg model =
 
         EditChanged idx val ->
             case model.overlay of
-                EditOverlay EditOpen ->
+                EditOverlay EditState.EditOpen ->
                     if model.edit.saving then
                         (model, Cmd.none)
 
                     else
-                        ( { model | edit = setEditField idx val model.edit }
+                        ( { model | edit = EditState.setField idx val model.edit }
                         , Cmd.none
                         )
 
@@ -1145,15 +649,15 @@ update msg model =
 
         FocusEditField idx ->
             case model.overlay of
-                EditOverlay EditOpen ->
-                    (model, Cmd.focus (editFieldId idx))
+                EditOverlay EditState.EditOpen ->
+                    (model, Cmd.focus (EditState.fieldId idx))
 
                 _ ->
                     (model, Cmd.none)
 
         SaveEdit ->
             case model.overlay of
-                EditOverlay EditOpen ->
+                EditOverlay EditState.EditOpen ->
                     saveEditForm model
 
                 _ ->
@@ -1170,7 +674,7 @@ update msg model =
 
         PickFilter idx ->
             chosen =
-                filterAt idx
+                Catalog.filterAt idx
 
             ( { model
                 | activeFilter = chosen
@@ -1182,7 +686,7 @@ update msg model =
 
         CloseOverlay ->
             case model.overlay of
-                EditOverlay EditOpen ->
+                EditOverlay EditState.EditOpen ->
                     if model.edit.saving then
                         (model, Cmd.none)
 
@@ -1195,6 +699,8 @@ update msg model =
         Pressed key ->
             onKey key model
 
+
+-- KEYBOARD
 
 onKey : Tui.Key -> Model -> (Model, Cmd Msg)
 onKey key model =
@@ -1237,10 +743,10 @@ onKey key model =
                     listKey key model
 
 
-editKey : Tui.Key -> EditDialogState -> Model -> (Model, Cmd Msg)
+editKey : Tui.Key -> EditState.DialogState -> Model -> (Model, Cmd Msg)
 editKey key state model =
     case state of
-        EditLoading ->
+        EditState.EditLoading ->
             case key of
                 Esc ->
                     ({ model | overlay = NoOverlay }, Cmd.blur)
@@ -1251,7 +757,7 @@ editKey key state model =
                 _ ->
                     (model, Cmd.none)
 
-        EditFailed _ ->
+        EditState.EditFailed _ ->
             case key of
                 Esc ->
                     ({ model | overlay = NoOverlay }, Cmd.blur)
@@ -1262,7 +768,7 @@ editKey key state model =
                 _ ->
                     (model, Cmd.none)
 
-        EditOpen ->
+        EditState.EditOpen ->
             if model.edit.saving then
                 (model, Cmd.none)
 
@@ -1320,47 +826,6 @@ editButtonKey idx key =
 
         _ ->
             Nothing
-
-
-editFieldId : Int -> Str
-editFieldId idx =
-    case idx of
-        0 ->
-            "edit-title"
-
-        1 ->
-            "edit-author"
-
-        2 ->
-            "edit-series"
-
-        3 ->
-            "edit-index"
-
-        4 ->
-            "edit-save"
-
-        _ ->
-            "edit-cancel"
-
-
-setEditField : Int -> Str -> EditForm -> EditForm
-setEditField idx val form =
-    case idx of
-        0 ->
-            { form | title = val, message = "" }
-
-        1 ->
-            { form | author = val, message = "" }
-
-        2 ->
-            { form | series = val, message = "" }
-
-        3 ->
-            { form | seriesIndex = val, message = "" }
-
-        _ ->
-            form
 
 
 saveEditForm : Model -> (Model, Cmd Msg)
@@ -1459,7 +924,7 @@ copyKey key state model =
                     (model, Cmd.none)
 
 
-pickDestination : CopyPlan -> Int -> Model -> (Model, Cmd Msg)
+pickDestination : Codec.CopyPlan -> Int -> Model -> (Model, Cmd Msg)
 pickDestination plan idx model =
     case List.drop idx plan.destinations |> List.head of
         Nothing ->
@@ -1485,7 +950,7 @@ pickDestination plan idx model =
                     startCopy plan dest.place dest.label False model
 
 
-startCopy : CopyPlan -> Str -> Str -> Bool -> Model -> (Model, Cmd Msg)
+startCopy : Codec.CopyPlan -> Str -> Str -> Bool -> Model -> (Model, Cmd Msg)
 startCopy plan target label confirmPoor model =
     total =
         List.length plan.ids
@@ -1605,7 +1070,7 @@ copiesKey key state model =
                     (model, Cmd.none)
 
 
-pickCopy : CopiesInfo -> Int -> Model -> (Model, Cmd Msg)
+pickCopy : Codec.CopiesInfo -> Int -> Model -> (Model, Cmd Msg)
 pickCopy info idx model =
     case List.drop idx info.copies |> List.head of
         Nothing ->
@@ -1624,7 +1089,7 @@ pickCopy info idx model =
 helpKey : Tui.Key -> Int -> Model -> (Model, Cmd Msg)
 helpKey key offset model =
     maxOffset =
-        max 0 (List.length helpLines - 1)
+        max 0 (List.length Help.helpLines - 1)
 
     case key of
         Esc ->
@@ -1659,7 +1124,7 @@ helpKey key offset model =
 filterKey : Tui.Key -> Int -> Model -> (Model, Cmd Msg)
 filterKey key idx model =
     total =
-        List.length allFilters
+        List.length Catalog.allFilters
 
     case key of
         Esc ->
@@ -1738,7 +1203,10 @@ listKey key model =
 
             else
                 ids =
-                    chosenIds model
+                    Catalog.chosenIds
+                        model.books
+                        model.marked
+                        (highlighted model)
 
                 if List.isEmpty ids then
                     (model, Cmd.none)
@@ -1802,7 +1270,7 @@ listKey key model =
                             )
 
                         else
-                            ( { model | overlay = EditOverlay EditLoading }
+                            ( { model | overlay = EditOverlay EditState.EditLoading }
                             , Command.run editOpenCmd
                                 { generation = model.generation
                                 , id = bk.id
@@ -1822,20 +1290,22 @@ listKey key model =
             )
 
         Char "f" ->
-            ( { model | overlay = FilterOverlay (filterIndex model.activeFilter) }
+            ( { model | overlay = FilterOverlay (Catalog.filterIndex model.activeFilter) }
             , Cmd.none
             )
 
         Char "F" ->
-            ( { model | overlay = FilterOverlay (filterIndex model.activeFilter) }
+            ( { model | overlay = FilterOverlay (Catalog.filterIndex model.activeFilter) }
             , Cmd.none
             )
 
         Char "s" ->
             next =
-                nextSort model.sort
+                Catalog.nextSort model.sort
 
-            ( keepSelection { model | sort = next } (sortBooks next model.books)
+            ( keepSelection
+                { model | sort = next }
+                (Catalog.sortBooks next model.books)
             , Cmd.none
             )
 
@@ -1852,31 +1322,17 @@ listKey key model =
                 startRefresh "Discovering books…" model
 
         Char " " ->
-            (toggleMark model, Cmd.none)
+            ( { model | marked = Catalog.toggleMark (highlighted model) model.marked }
+            , Cmd.none
+            )
 
         Char "a" ->
-            (toggleAllShown model, Cmd.none)
+            ( { model | marked = Catalog.toggleAllShown (shown model) model.marked }
+            , Cmd.none
+            )
 
         _ ->
             (move key model, Cmd.none)
-
-
-chosenIds : Model -> List Str
-chosenIds model =
-    markedIds =
-        List.filter (fn bk = List.member bk.id model.marked) model.books
-            |> List.map (fn bk = bk.id)
-
-    if List.isEmpty markedIds then
-        case highlighted model of
-            Just bk ->
-                [bk.id]
-
-            Nothing ->
-                []
-
-    else
-        markedIds
 
 
 searchKey : Tui.Key -> Maybe Msg
@@ -1930,296 +1386,6 @@ move key model =
                 model.selected
 
     { model | selected = max 0 (min last to) }
-
-
--- SELECTION, FILTER, SORT, MARKING
-
-allFilters : List Filter
-allFilters =
-    [ AllBooks
-    , MissingLocal
-    , MissingKobo
-    , MissingCrossPoint
-    , OnlyCrossPoint
-    , UnreadableOnly
-    ]
-
-
-filterLabel : Filter -> Str
-filterLabel flt =
-    case flt of
-        AllBooks ->
-            "All books"
-
-        MissingLocal ->
-            "Missing from Local"
-
-        MissingKobo ->
-            "Missing from Kobo"
-
-        MissingCrossPoint ->
-            "Missing from CrossPoint"
-
-        OnlyCrossPoint ->
-            "Only on CrossPoint"
-
-        UnreadableOnly ->
-            "Unreadable"
-
-
-filterIndex : Filter -> Int
-filterIndex flt =
-    case flt of
-        AllBooks ->
-            0
-
-        MissingLocal ->
-            1
-
-        MissingKobo ->
-            2
-
-        MissingCrossPoint ->
-            3
-
-        OnlyCrossPoint ->
-            4
-
-        UnreadableOnly ->
-            5
-
-
-filterAt : Int -> Filter
-filterAt idx =
-    case idx of
-        1 ->
-            MissingLocal
-
-        2 ->
-            MissingKobo
-
-        3 ->
-            MissingCrossPoint
-
-        4 ->
-            OnlyCrossPoint
-
-        5 ->
-            UnreadableOnly
-
-        _ ->
-            AllBooks
-
-
-nextSort : Sort -> Sort
-nextSort srt =
-    case srt of
-        ByTitle ->
-            ByAuthor
-
-        ByAuthor ->
-            BySeries
-
-        BySeries ->
-            ByTitle
-
-
-sortLabel : Sort -> Str
-sortLabel srt =
-    case srt of
-        ByTitle ->
-            " · title ↑"
-
-        ByAuthor ->
-            " · author ↑"
-
-        BySeries ->
-            " · series ↑"
-
-
-sortBooks : Sort -> List Book -> List Book
-sortBooks srt items =
-    List.sortWith (compareBooks srt) items
-
-
-compareBooks : Sort -> Book -> Book -> Order
-compareBooks srt a b =
-    aAcsm =
-        a.kind == "ACSM"
-
-    bAcsm =
-        b.kind == "ACSM"
-
-    if aAcsm && not bAcsm then
-        GT
-
-    else if not aAcsm && bAcsm then
-        LT
-
-    else
-        first =
-            case srt of
-                ByTitle ->
-                    String.compare
-                        (String.toLower a.title)
-                        (String.toLower b.title)
-
-                ByAuthor ->
-                    String.compare
-                        (String.toLower a.author)
-                        (String.toLower b.author)
-
-                BySeries ->
-                    String.compare a.seriesKey b.seriesKey
-
-        case first of
-            EQ ->
-                String.compare (String.toLower a.title) (String.toLower b.title)
-
-            other ->
-                other
-
-
-keepsFilter : Filter -> Book -> Bool
-keepsFilter flt bk =
-    if bk.kind == "ACSM" then
-        flt == AllBooks
-
-    else
-        case flt of
-            AllBooks ->
-                True
-
-            MissingLocal ->
-                bk.local == "absent"
-
-            MissingKobo ->
-                bk.kobo == "absent"
-
-            MissingCrossPoint ->
-                bk.crossPoint == "absent"
-
-            OnlyCrossPoint ->
-                bk.local == "absent"
-                    && bk.kobo == "absent"
-                    && bk.crossPoint /= "absent"
-
-            UnreadableOnly ->
-                bk.unreadable
-
-
-matchesQuery : Str -> Book -> Bool
-matchesQuery rawQuery bk =
-    q =
-        String.toLower rawQuery
-
-    if q == "" then
-        True
-
-    else if String.startsWith "author:" q then
-        String.contains
-            (String.trim (Str.dropPrefix "author:" q))
-            (String.toLower bk.author)
-
-    else if String.startsWith "title:" q then
-        String.contains
-            (String.trim (Str.dropPrefix "title:" q))
-            (String.toLower bk.title)
-
-    else if String.startsWith "series:" q then
-        String.contains
-            (String.trim (Str.dropPrefix "series:" q))
-            (String.toLower bk.series)
-
-    else
-        String.contains q (String.toLower "${bk.title} ${bk.author} ${bk.series}")
-
-
-shown : Model -> List Book
-shown model =
-    model.books
-        |> List.filter (keepsFilter model.activeFilter)
-        |> List.filter (matchesQuery model.query)
-
-
-highlighted : Model -> Maybe Book
-highlighted model =
-    List.drop model.selected (shown model) |> List.head
-
-
-keepSelection : Model -> List Book -> Model
-keepSelection model sorted =
-    before =
-        highlighted model
-
-    next =
-        { model | books = sorted }
-
-    case before of
-        Nothing ->
-            { next | selected = max 0 (min model.selected (List.length (shown next) - 1)) }
-
-        Just prev ->
-            found =
-                findIndex (fn bk = bk.id == prev.id) (shown next)
-
-            { next | selected = Maybe.withDefault 0 found }
-
-
-findIndex : (a -> Bool) -> List a -> Maybe Int
-findIndex pred items =
-    (List.foldl
-        (fn item acc =
-            case acc.found of
-                Just _ ->
-                    { index = acc.index + 1, found = acc.found }
-
-                Nothing ->
-                    if pred item then
-                        { index = acc.index + 1, found = Just acc.index }
-
-                    else
-                        { index = acc.index + 1, found = Nothing }
-        )
-        { index = 0, found = Nothing }
-        items
-    ).found
-
-
-toggleMark : Model -> Model
-toggleMark model =
-    case highlighted model of
-        Nothing ->
-            model
-
-        Just bk ->
-            if List.member bk.id model.marked then
-                { model | marked = List.filter (fn m = m /= bk.id) model.marked }
-
-            else
-                { model | marked = model.marked ++ [bk.id] }
-
-
-toggleAllShown : Model -> Model
-toggleAllShown model =
-    visible =
-        shown model
-
-    visibleIds =
-        List.map (fn bk = bk.id) visible
-
-    allMarked =
-        not (List.isEmpty visibleIds)
-            && List.all (fn bid = List.member bid model.marked) visibleIds
-
-    if allMarked then
-        { model | marked = List.filter (fn m = not (List.member m visibleIds)) model.marked }
-
-    else
-        missing =
-            List.filter (fn bid = not (List.member bid model.marked)) visibleIds
-
-        { model | marked = model.marked ++ missing }
 
 
 -- VIEW
@@ -2284,7 +1450,7 @@ headerView model =
         ]
 
 
-pillView : Str -> PlaceInfo -> Element Msg
+pillView : Str -> Catalog.PlaceInfo -> Element Msg
 pillView name info =
     case info.state of
         "ready" ->
@@ -2323,7 +1489,7 @@ pillView name info =
                 ]
 
 
-toolbarView : Model -> List Book -> Element Msg
+toolbarView : Model -> List Catalog.Book -> Element Msg
 toolbarView model visible =
     if model.searching then
         Input.text
@@ -2358,13 +1524,13 @@ toolbarView model visible =
         Element.row [Element.width Element.fill, Element.spacing 8]
             [ Element.el
                 [Font.bold]
-                (Element.text (filterLabel model.activeFilter))
-            , Element.text "${queryPart}${String.fromInt (List.length visible)} of ${String.fromInt (List.length model.books)}${sortLabel model.sort}"
+                (Element.text (Catalog.filterLabel model.activeFilter))
+            , Element.text "${queryPart}${String.fromInt (List.length visible)} of ${String.fromInt (List.length model.books)}${Catalog.sortLabel model.sort}"
             , markedPart
             ]
 
 
-listView : Model -> List Book -> Element Msg
+listView : Model -> List Catalog.Book -> Element Msg
 listView model visible =
     body =
         if List.isEmpty visible then
@@ -2470,7 +1636,7 @@ rowEl i model child =
         Element.el [Element.width Element.fill] child
 
 
-presenceRow : Book -> Bool -> Element Msg
+presenceRow : Catalog.Book -> Bool -> Element Msg
 presenceRow bk selected =
     if bk.kind == "ACSM" then
         if selected then
@@ -2515,7 +1681,7 @@ placeGlyph st selected =
             Element.text "·"
 
 
-detailView : Model -> List Book -> Element Msg
+detailView : Model -> List Catalog.Book -> Element Msg
 detailView model visible =
     case List.drop model.selected visible |> List.head of
         Nothing ->
@@ -2642,7 +1808,7 @@ statusView model =
     statusLine =
         if isWorking then
             frame =
-                spinnerFrame model.tick
+                Help.spinnerFrame model.tick
 
             Element.row []
                 [ Element.el [Font.color cyan] (Element.text "${frame} ")
@@ -2652,7 +1818,7 @@ statusView model =
         else if isErrorStatus model then
             Element.el [Font.color red] (Element.text "✗ ${model.status}")
 
-        else if isSuccessStatus model.status then
+        else if Help.isSuccessStatus model.status then
             Element.el [Font.color green] (Element.text "✓ ${model.status}")
 
         else
@@ -2683,14 +1849,6 @@ isErrorStatus model =
             String.startsWith "Error:" model.status
 
 
-isSuccessStatus : Str -> Bool
-isSuccessStatus text =
-    String.contains "verified" text
-        || String.startsWith "Deleted " text
-        || String.startsWith "Imported " text
-        || String.startsWith "Saved " text
-
-
 progressBar : Int -> Int -> Element Msg
 progressBar done total =
     barWidth =
@@ -2716,81 +1874,38 @@ progressBar done total =
         ]
 
 
-spinnerFrame : Int -> Str
-spinnerFrame n =
-    case modBy 10 n of
-        0 ->
-            "⠋"
-
-        1 ->
-            "⠙"
-
-        2 ->
-            "⠹"
-
-        3 ->
-            "⠸"
-
-        4 ->
-            "⠼"
-
-        5 ->
-            "⠴"
-
-        6 ->
-            "⠦"
-
-        7 ->
-            "⠧"
-
-        8 ->
-            "⠇"
-
-        _ ->
-            "⠏"
-
-
 -- OVERLAYS
+
+dialogBox : Int -> Str -> List (Element Msg) -> Element Msg
+dialogBox maxWidth title children =
+    Element.column
+        [ Element.centerX
+        , Element.centerY
+        , Element.width (Element.maximum maxWidth Element.fill)
+        , Border.width 1
+        , Border.title title
+        , Background.color panelBg
+        , Element.paddingXY 8 0
+        ]
+        children
+
 
 copyDialog : CopyDialogState -> Element Msg
 copyDialog state =
     case state of
         CopyLoading ->
-            Element.column
-                [ Element.centerX
-                , Element.centerY
-                , Element.width (Element.maximum 448 Element.fill)
-                , Border.width 1
-                , Border.title " Copy to "
-                , Background.color panelBg
-                , Element.paddingXY 8 0
-                ]
-                [Element.text "Checking destinations…"]
+            dialogBox 448 " Copy to " [Element.text "Checking destinations…"]
 
         CopyFailed why ->
-            Element.column
-                [ Element.centerX
-                , Element.centerY
-                , Element.width (Element.maximum 448 Element.fill)
-                , Border.width 1
-                , Border.title " Copy to "
-                , Background.color panelBg
-                , Element.paddingXY 8 0
-                ]
+            dialogBox 448
+                " Copy to "
                 [ Element.el [Font.color red] (Element.text why)
                 , Element.text "esc cancel"
                 ]
 
         CopyReady _ (Just ask) ->
-            Element.column
-                [ Element.centerX
-                , Element.centerY
-                , Element.width (Element.maximum 448 Element.fill)
-                , Border.width 1
-                , Border.title " Convert? "
-                , Background.color panelBg
-                , Element.paddingXY 8 0
-                ]
+            dialogBox 448
+                " Convert? "
                 [ Element.el [Font.color yellow] (Element.text ask.reason)
                 , Element.text " "
                 , Element.row [Element.spacing 8]
@@ -2807,15 +1922,8 @@ copyDialog state =
             destRows =
                 List.map destinationRow plan.destinations
 
-            Element.column
-                [ Element.centerX
-                , Element.centerY
-                , Element.width (Element.maximum 512 Element.fill)
-                , Border.width 1
-                , Border.title " ${plan.title} "
-                , Background.color panelBg
-                , Element.paddingXY 8 0
-                ]
+            dialogBox 512
+                " ${plan.title} "
                 ([ Element.text plan.header
                     , Element.text " "
                     ]
@@ -2829,7 +1937,7 @@ copyDialog state =
                 )
 
 
-destinationRow : DestinationInfo -> Element Msg
+destinationRow : Codec.DestinationInfo -> Element Msg
 destinationRow dest =
     keyColor =
         if dest.status == "blocked" then
@@ -2875,27 +1983,11 @@ copiesDialog : CopiesDialogState -> Element Msg
 copiesDialog state =
     case state of
         CopiesLoading ->
-            Element.column
-                [ Element.centerX
-                , Element.centerY
-                , Element.width (Element.maximum 576 Element.fill)
-                , Border.width 1
-                , Border.title " Copies "
-                , Background.color panelBg
-                , Element.paddingXY 8 0
-                ]
-                [Element.text "Loading copies…"]
+            dialogBox 576 " Copies " [Element.text "Loading copies…"]
 
         CopiesFailed why ->
-            Element.column
-                [ Element.centerX
-                , Element.centerY
-                , Element.width (Element.maximum 576 Element.fill)
-                , Border.width 1
-                , Border.title " Copies "
-                , Background.color panelBg
-                , Element.paddingXY 8 0
-                ]
+            dialogBox 576
+                " Copies "
                 [ Element.el [Font.color red] (Element.text why)
                 , Element.text "esc close"
                 ]
@@ -2932,19 +2024,12 @@ copiesDialog state =
                             ]
                         ]
 
-            Element.column
-                [ Element.centerX
-                , Element.centerY
-                , Element.width (Element.maximum 576 Element.fill)
-                , Border.width 1
-                , Border.title " Copies · ${info.title} "
-                , Background.color panelBg
-                , Element.paddingXY 8 0
-                ]
+            dialogBox 576
+                " Copies · ${info.title} "
                 (copyRows ++ [Element.text " "] ++ footer)
 
 
-copyInfoRow : Int -> CopyInfo -> Element Msg
+copyInfoRow : Int -> Codec.CopyInfo -> Element Msg
 copyInfoRow idx copy =
     key =
         String.fromInt (idx + 1)
@@ -2992,22 +2077,13 @@ copyInfoRow idx copy =
 helpDialog : Int -> Element Msg
 helpDialog offset =
     lines =
-        List.drop offset helpLines
+        List.drop offset Help.helpLines
             |> List.map Element.text
 
-    Element.column
-        [ Element.centerX
-        , Element.centerY
-        , Element.width (Element.maximum 688 Element.fill)
-        , Border.width 1
-        , Border.title " Help · ↑/↓ scroll · ?/Esc close "
-        , Background.color panelBg
-        , Element.paddingXY 8 0
-        ]
-        lines
+    dialogBox 688 " Help · ↑/↓ scroll · ?/Esc close " lines
 
 
-filterDialog : Filter -> Int -> Element Msg
+filterDialog : Catalog.Filter -> Int -> Element Msg
 filterDialog active cursor =
     rows =
         List.indexedMap
@@ -3020,7 +2096,7 @@ filterDialog active cursor =
                         ""
 
                 label =
-                    "${String.fromInt (i + 1)}  ${filterLabel flt}${check}"
+                    "${String.fromInt (i + 1)}  ${Catalog.filterLabel flt}${check}"
 
                 if i == cursor then
                     Element.el
@@ -3033,18 +2109,9 @@ filterDialog active cursor =
                 else
                     Element.el [Element.width Element.fill] (Element.text label)
             )
-            allFilters
+            Catalog.allFilters
 
-    Element.column
-        [ Element.centerX
-        , Element.centerY
-        , Element.width (Element.maximum 416 Element.fill)
-        , Border.width 1
-        , Border.title " Filter · ↑/↓ Enter · Esc cancel "
-        , Background.color panelBg
-        , Element.paddingXY 8 0
-        ]
-        rows
+    dialogBox 416 " Filter · ↑/↓ Enter · Esc cancel " rows
 
 
 historyDialog : HistoryState -> Element Msg
@@ -3091,48 +2158,23 @@ historyDialog state =
                         )
                         items
 
-    Element.column
-        [ Element.centerX
-        , Element.centerY
-        , Element.width (Element.maximum 704 Element.fill)
-        , Border.width 1
-        , Border.title " Copied lately · Esc close "
-        , Background.color panelBg
-        , Element.paddingXY 8 0
-        ]
-        body
+    dialogBox 704 " Copied lately · Esc close " body
 
 
-editDialog : EditDialogState -> EditForm -> Element Msg
+editDialog : EditState.DialogState -> EditState.Form -> Element Msg
 editDialog state form =
     case state of
-        EditLoading ->
-            Element.column
-                [ Element.centerX
-                , Element.centerY
-                , Element.width (Element.maximum 576 Element.fill)
-                , Border.width 1
-                , Border.title " Correct "
-                , Background.color panelBg
-                , Element.paddingXY 8 0
-                ]
-                [Element.text "Loading book metadata…"]
+        EditState.EditLoading ->
+            dialogBox 576 " Correct " [Element.text "Loading book metadata…"]
 
-        EditFailed why ->
-            Element.column
-                [ Element.centerX
-                , Element.centerY
-                , Element.width (Element.maximum 576 Element.fill)
-                , Border.width 1
-                , Border.title " Correct "
-                , Background.color panelBg
-                , Element.paddingXY 8 0
-                ]
+        EditState.EditFailed why ->
+            dialogBox 576
+                " Correct "
                 [ Element.el [Font.color red] (Element.text why)
                 , Element.text "esc close"
                 ]
 
-        EditOpen ->
+        EditState.EditOpen ->
             statusText =
                 if form.saving then
                     "Saving… the book is written to the import folder once this finishes"
@@ -3150,15 +2192,8 @@ editDialog state form =
                 else
                     panelMuted
 
-            Element.column
-                [ Element.centerX
-                , Element.centerY
-                , Element.width (Element.maximum 608 Element.fill)
-                , Border.width 1
-                , Border.title " Correct · ${form.bookTitle} "
-                , Background.color panelBg
-                , Element.paddingXY 8 0
-                ]
+            dialogBox 608
+                " Correct · ${form.bookTitle} "
                 [ editInput "edit-title" 0 "Title     " "Book title" form.title
                 , editInput
                     "edit-author"
@@ -3204,30 +2239,6 @@ editInput fieldId idx lbl placeholder value =
         , placeholder = Just (Input.placeholder [] (Element.text placeholder))
         , label = Input.labelLeft [] (Element.el [Font.bold] (Element.text lbl))
         }
-
-
-helpLines : List Str
-helpLines =
-    [ "Navigate: arrows or j/k; Home/End; Page Up/Down"
-    , "Enter       Choose where to copy the selected or marked books"
-    , "Space       Mark or unmark the highlighted book"
-    , "a           Mark or clear all books shown by the current filter"
-    , "/           Search titles and authors; Esc/Enter keep query; Ctrl+U clears"
-    , "            author: title: series: search one field on its own"
-    , "f           Open filters; arrows + Enter or 1-6 select"
-    , "s           Sort by title, then author, then series (ascending)"
-    , "e           Correct a local EPUB's title, author or series"
-    , "d           Inspect copies; 1-9 asks to delete one; y confirms"
-    , "h           What was copied lately, and whether it arrived"
-    , "r           Refresh connected locations"
-    , "Esc         Stop copying after this book; close a dialog; otherwise quit"
-    , "q / Ctrl+C  Quit after active work finishes"
-    , ""
-    , "L / K / C   Local / Kobo / CrossPoint"
-    , "● original   ◐ optimized device copy   · absent   ✗ unreadable"
-    , "⇩ ACSM request: choose Local to fulfill it (activation required)"
-    , "Marked books stay marked when hidden by a filter or search."
-    ]
 
 
 -- COLOURS

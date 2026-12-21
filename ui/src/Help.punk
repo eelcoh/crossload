@@ -1,0 +1,69 @@
+module Help exposing (helpLines, isSuccessStatus, spinnerFrame)
+
+
+{-| Pure text helpers shared by the help overlay and status line. -}
+
+isSuccessStatus : Str -> Bool
+isSuccessStatus text =
+    String.contains "verified" text
+        || String.startsWith "Deleted " text
+        || String.startsWith "Imported " text
+        || String.startsWith "Saved " text
+
+
+spinnerFrame : Int -> Str
+spinnerFrame n =
+    case modBy 10 n of
+        0 ->
+            "⠋"
+
+        1 ->
+            "⠙"
+
+        2 ->
+            "⠹"
+
+        3 ->
+            "⠸"
+
+        4 ->
+            "⠼"
+
+        5 ->
+            "⠴"
+
+        6 ->
+            "⠦"
+
+        7 ->
+            "⠧"
+
+        8 ->
+            "⠇"
+
+        _ ->
+            "⠏"
+
+
+helpLines : List Str
+helpLines =
+    [ "Navigate: arrows or j/k; Home/End; Page Up/Down"
+    , "Enter       Choose where to copy the selected or marked books"
+    , "Space       Mark or unmark the highlighted book"
+    , "a           Mark or clear all books shown by the current filter"
+    , "/           Search titles and authors; Esc/Enter keep query; Ctrl+U clears"
+    , "            author: title: series: search one field on its own"
+    , "f           Open filters; arrows + Enter or 1-6 select"
+    , "s           Sort by title, then author, then series (ascending)"
+    , "e           Correct a local EPUB's title, author or series"
+    , "d           Inspect copies; 1-9 asks to delete one; y confirms"
+    , "h           What was copied lately, and whether it arrived"
+    , "r           Refresh connected locations"
+    , "Esc         Stop copying after this book; close a dialog; otherwise quit"
+    , "q / Ctrl+C  Quit after active work finishes"
+    , ""
+    , "L / K / C   Local / Kobo / CrossPoint"
+    , "● original   ◐ optimized device copy   · absent   ✗ unreadable"
+    , "⇩ ACSM request: choose Local to fulfill it (activation required)"
+    , "Marked books stay marked when hidden by a filter or search."
+    ]

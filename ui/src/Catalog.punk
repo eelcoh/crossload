@@ -1,0 +1,367 @@
+module Catalog exposing
+    ( Book
+    , Filter(..)
+    , PlaceInfo
+    , PlaceStatuses
+    , Sort(..)
+    , allFilters
+    , chosenIds
+    , emptyPlace
+    , emptyPlaces
+    , filterAt
+    , filterIndex
+    , filterLabel
+    , findIndex
+    , highlighted
+    , keepsFilter
+    , matchesQuery
+    , nextSort
+    , shown
+    , sortBooks
+    , sortLabel
+    , toggleAllShown
+    , toggleMark
+    )
+
+
+type alias PlaceInfo =
+    { state : Str
+    , count : Int
+    , unreadable : Int
+    , detail : Str
+    }
+
+
+type alias PlaceStatuses =
+    { local : PlaceInfo
+    , kobo : PlaceInfo
+    , crossPoint : PlaceInfo
+    }
+
+
+type alias Book =
+    { id : Str
+    , title : Str
+    , author : Str
+    , series : Str
+    , seriesKey : Str
+    , kind : Str
+    , detail : Str
+    , local : Str
+    , kobo : Str
+    , crossPoint : Str
+    , unreadable : Bool
+    , optimized : Bool
+    , preferredPlace : Str
+    , preferredFormat : Str
+    , pathLabel : Str
+    }
+
+
+type Sort
+    = ByTitle
+    | ByAuthor
+    | BySeries
+
+
+type Filter
+    = AllBooks
+    | MissingLocal
+    | MissingKobo
+    | MissingCrossPoint
+    | OnlyCrossPoint
+    | UnreadableOnly
+
+
+emptyPlace : PlaceInfo
+emptyPlace =
+    { state = "checking", count = 0, unreadable = 0, detail = "" }
+
+
+emptyPlaces : PlaceStatuses
+emptyPlaces =
+    { local = emptyPlace, kobo = emptyPlace, crossPoint = emptyPlace }
+
+
+allFilters : List Filter
+allFilters =
+    [ AllBooks
+    , MissingLocal
+    , MissingKobo
+    , MissingCrossPoint
+    , OnlyCrossPoint
+    , UnreadableOnly
+    ]
+
+
+filterLabel : Filter -> Str
+filterLabel flt =
+    case flt of
+        AllBooks ->
+            "All books"
+
+        MissingLocal ->
+            "Missing from Local"
+
+        MissingKobo ->
+            "Missing from Kobo"
+
+        MissingCrossPoint ->
+            "Missing from CrossPoint"
+
+        OnlyCrossPoint ->
+            "Only on CrossPoint"
+
+        UnreadableOnly ->
+            "Unreadable"
+
+
+filterIndex : Filter -> Int
+filterIndex flt =
+    case flt of
+        AllBooks ->
+            0
+
+        MissingLocal ->
+            1
+
+        MissingKobo ->
+            2
+
+        MissingCrossPoint ->
+            3
+
+        OnlyCrossPoint ->
+            4
+
+        UnreadableOnly ->
+            5
+
+
+filterAt : Int -> Filter
+filterAt idx =
+    case idx of
+        1 ->
+            MissingLocal
+
+        2 ->
+            MissingKobo
+
+        3 ->
+            MissingCrossPoint
+
+        4 ->
+            OnlyCrossPoint
+
+        5 ->
+            UnreadableOnly
+
+        _ ->
+            AllBooks
+
+
+nextSort : Sort -> Sort
+nextSort srt =
+    case srt of
+        ByTitle ->
+            ByAuthor
+
+        ByAuthor ->
+            BySeries
+
+        BySeries ->
+            ByTitle
+
+
+sortLabel : Sort -> Str
+sortLabel srt =
+    case srt of
+        ByTitle ->
+            " · title ↑"
+
+        ByAuthor ->
+            " · author ↑"
+
+        BySeries ->
+            " · series ↑"
+
+
+sortBooks : Sort -> List Book -> List Book
+sortBooks srt items =
+    List.sortWith (compareBooks srt) items
+
+
+compareBooks : Sort -> Book -> Book -> Order
+compareBooks srt a b =
+    aAcsm =
+        a.kind == "ACSM"
+
+    bAcsm =
+        b.kind == "ACSM"
+
+    if aAcsm && not bAcsm then
+        GT
+
+    else if not aAcsm && bAcsm then
+        LT
+
+    else
+        first =
+            case srt of
+                ByTitle ->
+                    String.compare
+                        (String.toLower a.title)
+                        (String.toLower b.title)
+
+                ByAuthor ->
+                    String.compare
+                        (String.toLower a.author)
+                        (String.toLower b.author)
+
+                BySeries ->
+                    String.compare a.seriesKey b.seriesKey
+
+        case first of
+            EQ ->
+                String.compare (String.toLower a.title) (String.toLower b.title)
+
+            other ->
+                other
+
+
+keepsFilter : Filter -> Book -> Bool
+keepsFilter flt bk =
+    if bk.kind == "ACSM" then
+        flt == AllBooks
+
+    else
+        case flt of
+            AllBooks ->
+                True
+
+            MissingLocal ->
+                bk.local == "absent"
+
+            MissingKobo ->
+                bk.kobo == "absent"
+
+            MissingCrossPoint ->
+                bk.crossPoint == "absent"
+
+            OnlyCrossPoint ->
+                bk.local == "absent"
+                    && bk.kobo == "absent"
+                    && bk.crossPoint /= "absent"
+
+            UnreadableOnly ->
+                bk.unreadable
+
+
+matchesQuery : Str -> Book -> Bool
+matchesQuery rawQuery bk =
+    q =
+        String.toLower rawQuery
+
+    if q == "" then
+        True
+
+    else if String.startsWith "author:" q then
+        String.contains
+            (String.trim (Str.dropPrefix "author:" q))
+            (String.toLower bk.author)
+
+    else if String.startsWith "title:" q then
+        String.contains
+            (String.trim (Str.dropPrefix "title:" q))
+            (String.toLower bk.title)
+
+    else if String.startsWith "series:" q then
+        String.contains
+            (String.trim (Str.dropPrefix "series:" q))
+            (String.toLower bk.series)
+
+    else
+        String.contains q (String.toLower "${bk.title} ${bk.author} ${bk.series}")
+
+
+shown : Filter -> Str -> List Book -> List Book
+shown activeFilter query books =
+    books
+        |> List.filter (keepsFilter activeFilter)
+        |> List.filter (matchesQuery query)
+
+
+highlighted : Int -> List Book -> Maybe Book
+highlighted selected visible =
+    List.drop selected visible |> List.head
+
+
+findIndex : (a -> Bool) -> List a -> Maybe Int
+findIndex pred items =
+    (List.foldl
+        (fn item acc =
+            case acc.found of
+                Just _ ->
+                    { index = acc.index + 1, found = acc.found }
+
+                Nothing ->
+                    if pred item then
+                        { index = acc.index + 1, found = Just acc.index }
+
+                    else
+                        { index = acc.index + 1, found = Nothing }
+        )
+        { index = 0, found = Nothing }
+        items
+    ).found
+
+
+toggleMark : Maybe Book -> List Str -> List Str
+toggleMark maybeBook marked =
+    case maybeBook of
+        Nothing ->
+            marked
+
+        Just bk ->
+            if List.member bk.id marked then
+                List.filter (fn m = m /= bk.id) marked
+
+            else
+                marked ++ [bk.id]
+
+
+toggleAllShown : List Book -> List Str -> List Str
+toggleAllShown visible marked =
+    visibleIds =
+        List.map (fn bk = bk.id) visible
+
+    allMarked =
+        not (List.isEmpty visibleIds)
+            && List.all (fn bid = List.member bid marked) visibleIds
+
+    if allMarked then
+        List.filter (fn m = not (List.member m visibleIds)) marked
+
+    else
+        missing =
+            List.filter (fn bid = not (List.member bid marked)) visibleIds
+
+        marked ++ missing
+
+
+chosenIds : List Book -> List Str -> Maybe Book -> List Str
+chosenIds books marked current =
+    markedIds =
+        List.filter (fn bk = List.member bk.id marked) books
+            |> List.map (fn bk = bk.id)
+
+    if List.isEmpty markedIds then
+        case current of
+            Just bk ->
+                [bk.id]
+
+            Nothing ->
+                []
+
+    else
+        markedIds
