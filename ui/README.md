@@ -1,4 +1,4 @@
-# Crossload punk-lang TUI (PR 1 + PR 2)
+# Crossload punk-lang TUI (PR 1 + PR 2 + PR 3a)
 
 Incremental port of Crossload's terminal interface to
 [punk-lang](https://github.com/eelcoh/punk) (`platform "tui"`, ADR 0027 & ADR 0028).
@@ -10,15 +10,15 @@ Incremental port of Crossload's terminal interface to
   - `Local` / `Kobo` / `CrossPoint` location status pills, selected-book detail panel, key hints bar, braille spinner while scanning or transferring, and a multi-book progress bar.
   - Navigation (`↑`/`↓`/`j`/`k`, `Home`/`End`, `PgUp`/`PgDn`), sorting (`s` cycles title → author → series keeping selected book), marking (`Space`, `a`), and search (`/` with `Input.text`, `author:`/`title:`/`series:` prefixes, `Ctrl+U` clear, `Esc`/`Enter` keep query).
   - ACSM import requests are listed after books (`⇩`), shown only under `All books`, and can be fulfilled into Local (`Enter` → `1`).
-  - Overlays via `Element.inFront`: `Filter` (`f`/`F`, `1`–`6`, arrows + `Enter`), `Help` (`?`, scrollable), `Copied lately` history (`h`), `Copy to` destinations + poor-PDF `Convert?` confirmation (`Enter`), and `Copies` list + card-only delete confirmation (`d`, `1`–`9`, `y` only confirms). Global shortcuts are guarded while an overlay is open.
+  - Overlays via `Element.inFront`: `Filter` (`f`/`F`, `1`–`6`, arrows + `Enter`), `Help` (`?`, scrollable), `Copied lately` history (`h`), `Copy to` destinations + poor-PDF `Convert?` confirmation (`Enter`), `Copies` list + card-only delete confirmation (`d`, `1`–`9`, `y` only confirms), and `Correct` metadata editor (`e`, local readable EPUBs only, `Tab`/`↑`/`↓` move, `Ctrl+U` clear, `Ctrl+S` save, `Esc` discard). Global shortcuts are guarded while an overlay is open.
 - **Minimal-capability host contract** (`ui/punk.toml`, `ui/src/capabilities.json`):
   - Only `clock = true` (for the scan/copy spinner and progress). Zero direct file or network access.
-  - Host commands: `catalog.refresh` (serial), `catalog.page`, `history.read`, `books.plan`, `books.copy` (job, serial), `books.copies`, and `books.remove` (job, serial).
+  - Host commands: `catalog.refresh` (serial), `catalog.page`, `history.read`, `books.plan`, `books.copy` (job, serial), `books.copies`, `books.remove` (job, serial), `books.edit.open`, and `books.edit.save` (serial).
   - Opaque IDs only (`bN` books, `aN` ACSM requests, `cN` copies) scoped to the active scan `generation`; raw filesystem paths never cross the command boundary in requests or replies.
-  - Every reply and progress message is bounded in both display width and UTF-8 bytes, staying safely under `punk-tui`'s 64 KiB cap.
+  - Every reply and progress message is bounded safely under `punk-tui`'s 64 KiB cap (display width + UTF-8 bytes for table/status fields; full cleaned text up to 1 KiB per field for editable metadata drafts, refusing oversized values instead of truncating).
 - **Standalone adapter & sim suite** (`ui/host/`):
-  - Implements `crossload_ui::Commands` over `crossload::books::Library`, `crossload::acsm::fulfil`, and `crossload::history::Record`.
-  - Host-side safety enforcement: `books.copy` re-checks destination eligibility and `confirmPoor` before writing; `books.remove` delegates to `crossload::books::remove` (mounted card only, at least two copies, not Kobo-locked, not unreadable, SHA-256 readback match).
+  - Implements `crossload_ui::Commands` over `crossload::books::Library`, `crossload::acsm::fulfil`, `crossload::books::correct`, and `crossload::history::Record`.
+  - Host-side safety enforcement: `books.copy` re-checks destination eligibility and `confirmPoor` before writing; `books.remove` delegates to `crossload::books::remove` (mounted card only, at least two copies, not Kobo-locked, not unreadable, SHA-256 readback match); `books.edit.save` writes a corrected copy in `import/` and leaves the original untouched.
   - Kept outside the root Cargo workspace while `eelcoh/punk` `v0.1.10` (`Element.table` + overlays) is unreleased, so default `crossload` CI stays green and self-contained without needing `../punk`.
 
 ## Building and testing locally
@@ -35,4 +35,4 @@ export PUNK_VERSION_PIN="$("$PUNK" --version | head -n 1)"
 cargo test --locked --manifest-path ui/host/Cargo.toml
 ```
 
-Once `punk-lang` `v0.1.10` is released and `punk-tui` is pinned/vendored, PR 3 will fold `ui/host` behind an optional `punk-ui` feature flag in `run-crossload` and port the remaining dialogs (metadata edit, settings + restart).
+Once `punk-lang` `v0.1.10` is released and `punk-tui` is pinned/vendored, the remaining work is settings + first-run setup with restart and folding `ui/host` behind an optional `punk-ui` feature flag in `run-crossload`.
