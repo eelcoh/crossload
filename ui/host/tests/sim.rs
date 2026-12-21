@@ -370,6 +370,18 @@ fn narrow_terminal_and_refresh_error_recovery() {
         fn books_edit_save(&self, arg: &str, cancel: &Cancel) -> Result<String, String> {
             self.inner.books_edit_save(arg, cancel)
         }
+        fn settings_open(&self, arg: &str, cancel: &Cancel) -> Result<String, String> {
+            self.inner.settings_open(arg, cancel)
+        }
+        fn settings_detect(&self, arg: &str, cancel: &Cancel) -> Result<String, String> {
+            self.inner.settings_detect(arg, cancel)
+        }
+        fn settings_test(&self, arg: &str, cancel: &Cancel) -> Result<String, String> {
+            self.inner.settings_test(arg, cancel)
+        }
+        fn settings_save(&self, arg: &str, cancel: &Cancel) -> Result<String, String> {
+            self.inner.settings_save(arg, cancel)
+        }
     }
     let host = FlakyHost {
         fail: AtomicBool::new(true),
@@ -1056,4 +1068,260 @@ fn editing_long_fields_preserves_full_text_and_refuses_oversized_values() {
         )
         .unwrap_err();
     assert!(save_err.contains("too long to edit"), "{save_err}");
+}
+
+fn settings_fixture(
+    fx: &Fixture,
+    first_run: bool,
+    kobos: Vec<String>,
+    reader_reply: Option<&'static str>,
+) -> (crossload_punk_host::SettingsHost, SimDir) {
+    use ambit_caps_net::{Origin, Scheme, Scope, http};
+    use ambit_caps_sim::{SeededRandom, SimHttp, SimWebSocket};
+    use crossload::config::{self, Defaults};
+    use crossload::crosspoint::Link;
+    use crossload::tui::{Opened, Options};
+
+    let config_dir = SimDir::new();
+    let store = config::Store {
+        dir: Arc::new(config_dir.clone()),
+        file: RelPath::parse("config.json").unwrap(),
+        display: "/home/alice/.config/crossload/config.json".to_string(),
+        home: Some("/home/alice".to_string()),
+    };
+    let send_to = reader_reply.map(|_| "192.168.1.50".to_string());
+    let link = reader_reply.map(|body| {
+        let http_sim = SimHttp::new(Scope::new([Origin::lan(Scheme::Http, 80)]));
+        http_sim.handle(move |req| {
+            if req.uri().path() == "/api/status" {
+                Some(Ok(http::Response::builder()
+                    .status(200)
+                    .body(body.as_bytes().to_vec())
+                    .unwrap()))
+            } else {
+                None
+            }
+        });
+        Link {
+            control: Arc::new(http_sim.clone()),
+            files: Arc::new(http_sim),
+            upload: Arc::new(SimWebSocket::new(Scope::new([Origin::lan(Scheme::Ws, 81)]))),
+            clock: Arc::new(fx.clock.clone()),
+            random: Arc::new(SeededRandom::new(7)),
+            websocket_port: 81,
+        }
+    });
+    let options = Options {
+        config: "/home/alice/.config/crossload/config.json".to_string(),
+        home: Some("/home/alice".to_string()),
+        first_run,
+        browse: "/home/alice/Books".to_string(),
+        output: "/home/alice/Books/Import".to_string(),
+        device: None,
+        send_to,
+        copy_to: None,
+        folder: "/".to_string(),
+        defaults: Defaults {
+            kepub: Some(true),
+            profile: Some("X4".to_string()),
+            catalog: Some("https://books.example/opds".to_string()),
+            ..Defaults::default()
+        },
+        kobos,
+        opened: Opened {
+            books: true,
+            import: true,
+            kobo: None,
+            card: None,
+        },
+        given: [None; 6],
+        color: true,
+    };
+    (
+        crossload_punk_host::SettingsHost {
+            options,
+            store: Some(store),
+            link,
+        },
+        config_dir,
+    )
+}
+
+#[test]
+fn first_run_opens_setup_and_esc_skips_to_hint() {
+    let fx = Fixture::new();
+    let (settings, _config_dir) = settings_fixture(&fx, true, vec![], None);
+    let mut sim = Sim::new(
+        crossload_punk_host::init_with_settings(fx.library(), settings, fx.clock.clone()),
+        fx.clock.clone(),
+        100,
+        28,
+    );
+    let setup = sim.screen();
+    assert!(setup.contains("Welcome to Crossload"), "{setup}");
+    assert!(setup.contains("~/Books"), "{setup}");
+    assert!(setup.contains("Skip setup"), "{setup}");
+
+    sim.key(KeyCode::Esc);
+    let after_skip = sim.screen();
+    assert!(!after_skip.contains("Welcome to Crossload"), "{after_skip}");
+    assert!(
+        after_skip.contains("Press , to tell Crossload where your books live."),
+        "{after_skip}"
+    );
+
+    // Reopening with ',' brings the settings dialog back.
+    sim.key(',');
+    let reopened = sim.screen();
+    assert!(reopened.contains("Welcome to Crossload"), "{reopened}");
+}
+
+#[test]
+fn settings_save_validates_preserves_unshown_fields_and_sets_restart() {
+    let fx = Fixture::new();
+    let (settings, config_dir) = settings_fixture(&fx, false, vec![], None);
+    let host = CatalogHost::with_settings(fx.library(), settings);
+    let cancel = Cancel::default();
+
+    // Missing required books folder is refused.
+    let bad = host
+        .settings_save(
+            &serde_json::json!({
+                "browse": "",
+                "output": "~/Books/Import",
+                "device": "",
+                "reader": "crosspoint.local",
+                "copyTo": "",
+                "folder": "/",
+            })
+            .to_string(),
+            &cancel,
+        )
+        .unwrap_err();
+    assert!(bad.contains("Books folder: not set"), "{bad}");
+
+    // Relative path is refused.
+    let rel = host
+        .settings_save(
+            &serde_json::json!({
+                "browse": "Books",
+                "output": "~/Books/Import",
+                "device": "",
+                "reader": "crosspoint.local",
+                "copyTo": "",
+                "folder": "/",
+            })
+            .to_string(),
+            &cancel,
+        )
+        .unwrap_err();
+    assert!(rel.contains("must start with / or ~/"), "{rel}");
+
+    // Valid save normalizes ~/, writes config.json, keeps kepub/profile/catalog, and populates restart().
+    let ok_json: serde_json::Value = serde_json::from_str(
+        &host
+            .settings_save(
+                &serde_json::json!({
+                    "browse": "~/Library",
+                    "output": "~/Library/Import",
+                    "device": "/media/alice/KOBOeReader",
+                    "reader": "192.168.1.50",
+                    "copyTo": "",
+                    "folder": "/Books",
+                })
+                .to_string(),
+                &cancel,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        ok_json["message"]
+            .as_str()
+            .unwrap()
+            .contains("Settings saved"),
+        "{ok_json}"
+    );
+    let saved = host.restart().expect("restart defaults set");
+    assert_eq!(saved.browse.as_deref(), Some("/home/alice/Library"));
+    assert_eq!(saved.output.as_deref(), Some("/home/alice/Library/Import"));
+    assert_eq!(saved.device.as_deref(), Some("/media/alice/KOBOeReader"));
+    assert_eq!(saved.reader.as_deref(), Some("192.168.1.50"));
+    assert_eq!(saved.folder.as_deref(), Some("/Books"));
+    assert_eq!(saved.kepub, Some(true));
+    assert_eq!(saved.profile.as_deref(), Some("X4"));
+    assert_eq!(saved.catalog.as_deref(), Some("https://books.example/opds"));
+
+    let raw = config_dir.read("config.json").expect("config.json written");
+    let parsed: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(parsed["kepub"], true);
+    assert_eq!(parsed["profile"], "X4");
+    assert_eq!(parsed["catalog"], "https://books.example/opds");
+
+    // In-UI save via Ctrl+S writes config.json and quits to signal restart.
+    let (settings2, config_dir2) = settings_fixture(&fx, false, vec![], None);
+    let mut sim = Sim::new(
+        crossload_punk_host::init_with_settings(fx.library(), settings2, fx.clock.clone()),
+        fx.clock.clone(),
+        100,
+        28,
+    );
+    sim.key(',')
+        .key(ambit_tui::Key::ctrl('u'))
+        .keys("~/MyBooks")
+        .key(ambit_tui::Key::ctrl('s'));
+    let raw2 = config_dir2
+        .read("config.json")
+        .expect("ui saved config.json");
+    let parsed2: serde_json::Value = serde_json::from_slice(&raw2).unwrap();
+    assert_eq!(parsed2["browse"], "/home/alice/MyBooks");
+    assert_eq!(parsed2["kepub"], true);
+}
+
+#[test]
+fn settings_detects_kobos_and_tests_reader_connection() {
+    let fx = Fixture::new();
+    let (settings, _config_dir) = settings_fixture(
+        &fx,
+        false,
+        vec![
+            "/media/alice/KOBO-ONE".to_string(),
+            "/media/alice/KOBO-TWO".to_string(),
+        ],
+        Some(r#"{"version":"1.6.0","device":"X4"}"#),
+    );
+    let mut sim = Sim::new(
+        crossload_punk_host::init_with_settings(fx.library(), settings, fx.clock.clone()),
+        fx.clock.clone(),
+        100,
+        28,
+    );
+
+    // Open settings, move to Detect mounted Kobo (focus index 3), press Enter -> picker opens.
+    sim.key(',')
+        .key(KeyCode::Down)
+        .key(KeyCode::Down)
+        .key(KeyCode::Down)
+        .key(KeyCode::Enter);
+    let picker = sim.screen();
+    assert!(picker.contains("Choose Kobo mount"), "{picker}");
+    assert!(picker.contains("/media/alice/KOBO-ONE"), "{picker}");
+    assert!(picker.contains("/media/alice/KOBO-TWO"), "{picker}");
+
+    // Pick the second Kobo.
+    sim.key(KeyCode::Down).key(KeyCode::Enter);
+    let picked = sim.screen();
+    assert!(picked.contains("/media/alice/KOBO-TWO"), "{picked}");
+    assert!(picked.contains("Kobo selected."), "{picked}");
+
+    // Move to Test reader connection (focus index 7 from 2 -> 5 Downs), press Enter.
+    for _ in 0..5 {
+        sim.key(KeyCode::Down);
+    }
+    sim.key(KeyCode::Enter);
+    let tested = sim.screen();
+    assert!(
+        tested.contains("Connected to X4 at 192.168.1.50 · CrossPoint 1.6.0"),
+        "{tested}"
+    );
 }

@@ -21,10 +21,13 @@ use ambit_caps::Clock;
 use crossload::acsm;
 use crossload::books::{self, Book, Library, Place, Scan, Snapshot};
 use crossload::cache;
+use crossload::config;
+use crossload::crosspoint;
 use crossload::format::Format;
 use crossload::history;
 use crossload::metadata;
 use crossload::pdf::Verdict;
+use crossload::tui::Options;
 use crossload_ui::{Commands, WithCommands};
 use punk_tui::{Cancel, Job};
 use serde::{Deserialize, Serialize};
@@ -34,7 +37,17 @@ const MAX_REPLY_BYTES: usize = 48 * 1024;
 const MAX_PAGE_ITEMS: usize = 25;
 const MAX_HISTORY_ENTRIES: usize = 200;
 const MAX_EDIT_FIELD_BYTES: usize = 1024;
+const MAX_SETTINGS_FIELD_BYTES: usize = 1024;
 const PLACES: [Place; 3] = [Place::Local, Place::Kobo, Place::CrossPoint];
+const READER_DEFAULT: &str = "crosspoint.local";
+
+/// Optional configuration/session wiring for the settings dialog (`settings.*`).
+#[derive(Clone, Default)]
+pub struct SettingsHost {
+    pub options: Options,
+    pub store: Option<config::Store>,
+    pub link: Option<crosspoint::Link>,
+}
 
 #[derive(Clone, Debug)]
 enum StoredEntry {
@@ -48,20 +61,36 @@ struct State {
     snapshot: Snapshot,
     entries: Vec<(String, StoredEntry)>,
     books: Vec<BookDto>,
+    restart: Option<config::Defaults>,
 }
 
 /// Implements `crossload_ui::Commands` backed by a real or simulated [`Library`].
 pub struct CatalogHost {
     library: Library,
+    settings: SettingsHost,
     state: Mutex<State>,
 }
 
 impl CatalogHost {
     pub fn new(library: Library) -> Self {
+        Self::with_settings(library, SettingsHost::default())
+    }
+
+    pub fn with_settings(library: Library, settings: SettingsHost) -> Self {
         Self {
             library,
+            settings,
             state: Mutex::new(State::default()),
         }
+    }
+
+    /// Returns saved settings if the user completed `settings.save` and the host should restart.
+    pub fn restart(&self) -> Option<config::Defaults> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .restart
+            .clone()
     }
 
     fn scan_library(&self, cancel: &Cancel) -> Result<Snapshot, String> {
@@ -286,6 +315,7 @@ impl Commands for CatalogHost {
         serde_json::to_string(&RefreshReply {
             generation,
             total,
+            first_run: self.settings.options.first_run,
             places,
         })
         .map_err(|e| e.to_string())
@@ -682,11 +712,198 @@ impl Commands for CatalogHost {
             )),
         }
     }
+
+    fn settings_open(&self, _arg: &str, _cancel: &Cancel) -> Result<String, String> {
+        let opts = &self.settings.options;
+        let home = opts.home.as_deref();
+        let browse = abbreviate_home(&opts.browse, home);
+        let output = abbreviate_home(&opts.output, home);
+        let device = opts
+            .device
+            .as_deref()
+            .map(|p| abbreviate_home(p, home))
+            .unwrap_or_default();
+        let reader = opts
+            .send_to
+            .clone()
+            .unwrap_or_else(|| READER_DEFAULT.to_owned());
+        let copy_to = opts
+            .copy_to
+            .as_deref()
+            .map(|p| abbreviate_home(p, home))
+            .unwrap_or_default();
+        let folder = opts.folder.clone();
+
+        let marks = SettingsMarksDto {
+            browse: launched_mark(0, &browse, Some(opts.opened.books), home),
+            output: launched_mark(1, &output, Some(opts.opened.import), home),
+            device: launched_mark(2, &device, opts.opened.kobo, home),
+            card: launched_mark(4, &copy_to, opts.opened.card, home),
+        };
+        let given = SettingsValuesDto {
+            browse: opts.given[0].unwrap_or_default().to_owned(),
+            output: opts.given[1].unwrap_or_default().to_owned(),
+            device: opts.given[2].unwrap_or_default().to_owned(),
+            reader: opts.given[3].unwrap_or_default().to_owned(),
+            copy_to: opts.given[4].unwrap_or_default().to_owned(),
+            folder: opts.given[5].unwrap_or_default().to_owned(),
+        };
+        let values = SettingsValuesDto {
+            browse: check_settings_field("Books folder", &browse)?,
+            output: check_settings_field("Import folder", &output)?,
+            device: check_settings_field("Kobo mount", &device)?,
+            reader: check_settings_field("Reader address", &reader)?,
+            copy_to: check_settings_field("Reader card mount", &copy_to)?,
+            folder: check_settings_field("Reader base folder", &folder)?,
+        };
+        let config_path = shorten(&abbreviate_home(&opts.config, home), 120);
+        serde_json::to_string(&SettingsDraftReply {
+            first_run: opts.first_run,
+            config_path,
+            values,
+            marks,
+            given,
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn settings_detect(&self, _arg: &str, _cancel: &Cancel) -> Result<String, String> {
+        let mut devices = Vec::new();
+        for path in &self.settings.options.kobos {
+            let cleaned = check_settings_field("Kobo mount", path)?;
+            devices.push(cleaned);
+            let candidate = DetectedDevicesReply {
+                devices: devices.clone(),
+            };
+            if serde_json::to_vec(&candidate)
+                .map_err(|e| e.to_string())?
+                .len()
+                > MAX_REPLY_BYTES
+            {
+                devices.pop();
+                break;
+            }
+        }
+        serde_json::to_string(&DetectedDevicesReply { devices }).map_err(|e| e.to_string())
+    }
+
+    fn settings_test(&self, arg: &str, _cancel: &Cancel) -> Result<String, String> {
+        let req: SettingsTestRequest = serde_json::from_str(arg).map_err(|e| e.to_string())?;
+        let address = check_settings_field("Reader address", &req.address)?;
+        let folder = check_settings_field("Reader base folder", &req.folder)?;
+        let address = address.trim();
+        if address.is_empty() {
+            return Err("Enter a reader address first (for example crosspoint.local)".to_string());
+        }
+        let link = self
+            .settings
+            .link
+            .as_ref()
+            .ok_or_else(|| "This session may not reach a reader".to_string())?;
+        let parsed = crosspoint::Address::parse(address, &folder)
+            .map_err(|e| shorten(&format!("{e:#}"), 200))?;
+        let reader = crosspoint::Reader::new(parsed, link.clone());
+        let status = reader
+            .status()
+            .map_err(|e| shorten(&format!("{e:#}"), 200))?;
+        serde_json::to_string(&SettingsMessageReply {
+            message: shorten(
+                &format!(
+                    "Connected to {} at {address} · CrossPoint {}",
+                    status.device, status.version
+                ),
+                200,
+            ),
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn settings_save(&self, arg: &str, _cancel: &Cancel) -> Result<String, String> {
+        let req: SettingsValuesDto = serde_json::from_str(arg).map_err(|e| e.to_string())?;
+        let browse = check_settings_field("Books folder", &req.browse)?;
+        let output = check_settings_field("Import folder", &req.output)?;
+        let device = check_settings_field("Kobo mount", &req.device)?;
+        let reader = check_settings_field("Reader address", &req.reader)?;
+        let copy_to = check_settings_field("Reader card mount", &req.copy_to)?;
+        let folder = check_settings_field("Reader base folder", &req.folder)?;
+
+        let home = self.settings.options.home.as_deref();
+        for (label, required, value) in [
+            ("Books folder", true, browse.trim()),
+            ("Import folder", true, output.trim()),
+            ("Kobo mount", false, device.trim()),
+            ("Reader card mount", false, copy_to.trim()),
+        ] {
+            if value.is_empty() {
+                if required {
+                    return Err(format!("{label}: not set"));
+                }
+                continue;
+            }
+            let expanded = expand_home(value, home);
+            if !expanded.starts_with('/') {
+                return Err(format!("{label}: must start with / or ~/"));
+            }
+        }
+
+        let address = match reader.trim() {
+            "" => READER_DEFAULT,
+            addr => addr,
+        };
+        crosspoint::Address::parse(address, "/").map_err(|e| shorten(&format!("{e:#}"), 200))?;
+        crosspoint::Address::parse(address, &folder)
+            .map_err(|e| shorten(&format!("{e:#}"), 200))?;
+
+        let opt = |s: &str| {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        };
+        let mut defaults = config::Defaults {
+            browse: opt(&browse),
+            output: opt(&output),
+            device: opt(&device),
+            reader: opt(&reader),
+            copy_to: opt(&copy_to),
+            folder: Some(folder),
+            // Carry through settings this panel does not edit.
+            kepub: self.settings.options.defaults.kepub,
+            profile: self.settings.options.defaults.profile.clone(),
+            catalog: self.settings.options.defaults.catalog.clone(),
+        };
+        defaults
+            .normalize(home)
+            .map_err(|e| shorten(&format!("{e:#}"), 200))?;
+
+        let store = self
+            .settings
+            .store
+            .as_ref()
+            .ok_or_else(|| "This session has no settings file to save to".to_string())?;
+        defaults
+            .save(store)
+            .map_err(|e| shorten(&format!("{e:#}"), 200))?;
+
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).restart = Some(defaults);
+
+        serde_json::to_string(&SettingsMessageReply {
+            message: "Settings saved; starting again with them…".to_string(),
+        })
+        .map_err(|e| e.to_string())
+    }
 }
 
 /// Builds the punk-lang crossload app wired to `library` and `clock`.
 pub fn init(library: Library, clock: impl Clock) -> punk_tui::App {
     crossload_ui::init(clock).with_commands(CatalogHost::new(library))
+}
+
+/// Builds the punk-lang crossload app wired to `library`, `settings`, and `clock`.
+pub fn init_with_settings(
+    library: Library,
+    settings: SettingsHost,
+    clock: impl Clock,
+) -> punk_tui::App {
+    crossload_ui::init(clock).with_commands(CatalogHost::with_settings(library, settings))
 }
 
 #[derive(Debug, Deserialize)]
@@ -761,9 +978,11 @@ struct BookDto {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct RefreshReply {
     generation: u64,
     total: usize,
+    first_run: bool,
     places: PlaceStatusesDto,
 }
 
@@ -900,6 +1119,158 @@ fn check_edit_field(label: &str, value: &str) -> Result<String, String> {
         return Err(format!("{label} is too long to edit here (over 1 KiB)."));
     }
     Ok(cleaned)
+}
+
+#[derive(Debug, Serialize)]
+struct SettingsMarkDto {
+    glyph: &'static str,
+    word: &'static str,
+    tone: &'static str,
+}
+
+impl SettingsMarkDto {
+    const fn silent() -> Self {
+        Self {
+            glyph: "",
+            word: "",
+            tone: "silent",
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct SettingsMarksDto {
+    browse: SettingsMarkDto,
+    output: SettingsMarkDto,
+    device: SettingsMarkDto,
+    card: SettingsMarkDto,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsValuesDto {
+    browse: String,
+    output: String,
+    device: String,
+    reader: String,
+    copy_to: String,
+    folder: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsDraftReply {
+    first_run: bool,
+    config_path: String,
+    values: SettingsValuesDto,
+    marks: SettingsMarksDto,
+    given: SettingsValuesDto,
+}
+
+#[derive(Debug, Serialize)]
+struct DetectedDevicesReply {
+    devices: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SettingsTestRequest {
+    address: String,
+    folder: String,
+}
+
+#[derive(Debug, Serialize)]
+struct SettingsMessageReply {
+    message: String,
+}
+
+fn check_settings_field(label: &str, value: &str) -> Result<String, String> {
+    let cleaned = clean(value);
+    if cleaned.len() > MAX_SETTINGS_FIELD_BYTES {
+        return Err(format!("{label} is too long to edit here (over 1 KiB)."));
+    }
+    Ok(cleaned)
+}
+
+fn expand_home(value: &str, home: Option<&str>) -> String {
+    match (value.strip_prefix('~'), home) {
+        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+            format!("{}{rest}", home.trim_end_matches('/'))
+        }
+        _ => value.to_owned(),
+    }
+}
+
+fn abbreviate_home(path: &str, home: Option<&str>) -> String {
+    let rest = home.and_then(|home| {
+        let home = home.trim_end_matches('/');
+        path.strip_prefix(home)
+            .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+    });
+    match rest {
+        Some("") | Some("/") => "~".to_owned(),
+        Some(rest) => format!("~{rest}"),
+        None => path.to_owned(),
+    }
+}
+
+fn launched_mark(
+    index: usize,
+    value: &str,
+    opened: Option<bool>,
+    home: Option<&str>,
+) -> SettingsMarkDto {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return if index == 0 || index == 1 {
+            SettingsMarkDto {
+                glyph: "✗",
+                word: "not set",
+                tone: "bad",
+            }
+        } else {
+            SettingsMarkDto::silent()
+        };
+    }
+    let expanded = expand_home(trimmed, home);
+    if !expanded.starts_with('/') {
+        return SettingsMarkDto {
+            glyph: "✗",
+            word: "must start with / or ~/",
+            tone: "bad",
+        };
+    }
+    match (index, opened) {
+        (2, Some(true)) => SettingsMarkDto {
+            glyph: "✓",
+            word: "Kobo found",
+            tone: "good",
+        },
+        (2, _) => SettingsMarkDto {
+            glyph: "⚠",
+            word: "no Kobo here now",
+            tone: "warn",
+        },
+        (4, Some(false) | None) => SettingsMarkDto {
+            glyph: "⚠",
+            word: "not mounted now",
+            tone: "warn",
+        },
+        (_, Some(true)) => SettingsMarkDto {
+            glyph: "✓",
+            word: "folder found",
+            tone: "good",
+        },
+        (1, _) => SettingsMarkDto {
+            glyph: "·",
+            word: "created on first import",
+            tone: "note",
+        },
+        _ => SettingsMarkDto {
+            glyph: "✗",
+            word: "not found",
+            tone: "bad",
+        },
+    }
 }
 
 enum DestState {

@@ -134,6 +134,7 @@ listView :
     { readingError : Maybe Str
     , isLoading : Bool
     , totalCount : Int
+    , skippedSetup : Bool
     , selected : Int
     , marked : List Str
     }
@@ -152,7 +153,11 @@ listView cfg visible =
                             "Discovering books…"
 
                         else if cfg.totalCount == 0 then
-                            "No books found."
+                            if cfg.skippedSetup then
+                                "No books found. Press , to tell Crossload where your books live."
+
+                            else
+                                "No books found."
 
                         else
                             "No books match this filter or search."

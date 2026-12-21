@@ -1,0 +1,624 @@
+module Settings exposing
+    ( DialogState(..)
+    , Form
+    , Handlers
+    , emptyForm
+    , fieldId
+    , fromDraft
+    , setDetected
+    , setField
+    , setMessage
+    , setWorking
+    , view
+    )
+
+import Platform.Tui
+import Platform.Element
+import Platform.Font
+import Platform.Background
+import Platform.Border
+import Platform.Events
+import Platform.Input
+import Commands
+import Theme
+
+
+{-| Settings and first-run setup dialog (`,` / `.`): state, live field marks,
+key routing, and view.
+
+`Form` stays as a flat field on `Main.Model` rather than inside `DialogState`
+to avoid the Roc RC double-free tracked in `eelcoh/punk#338`.
+-}
+
+type DialogState
+    = SettingsLoading
+    | SettingsFailed Str
+    | SettingsOpen
+
+
+type alias Form =
+    { firstRun : Bool
+    , configPath : Str
+    , browse : Str
+    , output : Str
+    , device : Str
+    , reader : Str
+    , copyTo : Str
+    , folder : Str
+    , launched : Commands.SettingsValues
+    , marks : Commands.SettingsMarks
+    , given : Commands.SettingsValues
+    , devices : List Str
+    , deviceSelected : Maybe Int
+    , message : Str
+    , working : Bool
+    }
+
+
+type alias Handlers msg =
+    { onChange : Int -> Str -> msg
+    , onFocus : Int -> msg
+    , onDetect : msg
+    , onPickDevice : Int -> msg
+    , onCancelDevices : msg
+    , onTest : msg
+    , onSave : msg
+    , onClose : msg
+    }
+
+
+emptyValues : Commands.SettingsValues
+emptyValues =
+    { browse = ""
+    , output = ""
+    , device = ""
+    , reader = ""
+    , copyTo = ""
+    , folder = ""
+    }
+
+
+silentMark : Commands.SettingsMark
+silentMark =
+    { glyph = "", word = "", tone = "silent" }
+
+
+emptyMarks : Commands.SettingsMarks
+emptyMarks =
+    { browse = silentMark
+    , output = silentMark
+    , device = silentMark
+    , card = silentMark
+    }
+
+
+emptyForm : Form
+emptyForm =
+    { firstRun = False
+    , configPath = ""
+    , browse = ""
+    , output = ""
+    , device = ""
+    , reader = ""
+    , copyTo = ""
+    , folder = ""
+    , launched = emptyValues
+    , marks = emptyMarks
+    , given = emptyValues
+    , devices = []
+    , deviceSelected = Nothing
+    , message = ""
+    , working = False
+    }
+
+
+fromDraft : Commands.SettingsDraft -> Form
+fromDraft draft =
+    { firstRun = draft.firstRun
+    , configPath = draft.configPath
+    , browse = draft.values.browse
+    , output = draft.values.output
+    , device = draft.values.device
+    , reader = draft.values.reader
+    , copyTo = draft.values.copyTo
+    , folder = draft.values.folder
+    , launched = draft.values
+    , marks = draft.marks
+    , given = draft.given
+    , devices = []
+    , deviceSelected = Nothing
+    , message = ""
+    , working = False
+    }
+
+
+fieldId : Int -> Str
+fieldId idx =
+    case idx of
+        0 ->
+            "settings-browse"
+
+        1 ->
+            "settings-output"
+
+        2 ->
+            "settings-device"
+
+        3 ->
+            "settings-detect"
+
+        4 ->
+            "settings-reader"
+
+        5 ->
+            "settings-card"
+
+        6 ->
+            "settings-folder"
+
+        7 ->
+            "settings-test"
+
+        8 ->
+            "settings-save"
+
+        _ ->
+            "settings-cancel"
+
+
+setField : Int -> Str -> Form -> Form
+setField idx val form =
+    case idx of
+        0 ->
+            { form | browse = val, message = "" }
+
+        1 ->
+            { form | output = val, message = "" }
+
+        2 ->
+            { form | device = val, message = "" }
+
+        4 ->
+            { form | reader = val, message = "" }
+
+        5 ->
+            { form | copyTo = val, message = "" }
+
+        6 ->
+            { form | folder = val, message = "" }
+
+        _ ->
+            form
+
+
+setMessage : Str -> Form -> Form
+setMessage text form =
+    { form | message = text, working = False }
+
+
+setWorking : Bool -> Str -> Form -> Form
+setWorking busy text form =
+    { form | working = busy, message = text }
+
+
+setDetected : List Str -> Form -> Form
+setDetected devs form =
+    count =
+        List.length devs
+
+    if count == 0 then
+        { form
+            | devices = []
+            , deviceSelected = Nothing
+            , working = False
+            , message = "No Kobo was mounted when Crossload started. Connect it in USB mode, or type its path above."
+        }
+
+    else if count == 1 then
+        picked =
+            List.head devs |> Maybe.withDefault form.device
+
+        { form
+            | device = picked
+            , devices = devs
+            , deviceSelected = Nothing
+            , working = False
+            , message = "Kobo found. Edit the path to change it, or save to use this mount."
+        }
+
+    else
+        { form
+            | devices = devs
+            , deviceSelected = Just 0
+            , working = False
+            , message = "Choose a mounted Kobo with arrows and Enter."
+        }
+
+
+isAbsOrHome : Str -> Bool
+isAbsOrHome val =
+    val == "~" || String.startsWith "~/" val || String.startsWith "/" val
+
+
+pathMark :
+    Int
+    -> Str
+    -> Str
+    -> Str
+    -> Commands.SettingsMark
+    -> Commands.SettingsMark
+pathMark idx current launched givenFlag launchedMark =
+    trimmed =
+        String.trim current
+
+    if trimmed == "" then
+        if idx == 0 || idx == 1 then
+            { glyph = "✗", word = "not set", tone = "bad" }
+
+        else
+            silentMark
+
+    else if not (isAbsOrHome trimmed) then
+        { glyph = "✗", word = "must start with / or ~/", tone = "bad" }
+
+    else if current /= launched && givenFlag /= "" then
+        { glyph = "⚠", word = "the command line's applies", tone = "warn" }
+
+    else if current /= launched then
+        if idx == 1 then
+            { glyph = "·", word = "created on first import", tone = "note" }
+
+        else
+            { glyph = "·", word = "checked when saved", tone = "note" }
+
+    else
+        launchedMark
+
+
+markBadge : Commands.SettingsMark -> Element msg
+markBadge mark =
+    if mark.word == "" then
+        Element.none
+
+    else
+        color =
+            case mark.tone of
+                "good" ->
+                    Theme.green
+
+                "warn" ->
+                    Theme.yellow
+
+                "bad" ->
+                    Theme.red
+
+                _ ->
+                    Theme.panelMuted
+
+        Element.el [Font.color color] (Element.text "  ${mark.glyph} ${mark.word}")
+
+
+fieldKey : Handlers msg -> Int -> Tui.Key -> Maybe msg
+fieldKey handlers idx key =
+    onChange =
+        handlers.onChange
+
+    onFocus =
+        handlers.onFocus
+
+    case key of
+        Ctrl "s" ->
+            Just handlers.onSave
+
+        Ctrl "u" ->
+            Just (onChange idx "")
+
+        Esc ->
+            Just handlers.onClose
+
+        Enter ->
+            Just (onFocus (modBy 10 (idx + 1)))
+
+        Down ->
+            Just (onFocus (modBy 10 (idx + 1)))
+
+        Up ->
+            Just (onFocus (modBy 10 (idx + 9)))
+
+        _ ->
+            Nothing
+
+
+buttonKey : Handlers msg -> Int -> Tui.Key -> Maybe msg
+buttonKey handlers idx key =
+    onFocus =
+        handlers.onFocus
+
+    case key of
+        Ctrl "s" ->
+            Just handlers.onSave
+
+        Esc ->
+            Just handlers.onClose
+
+        Down ->
+            Just (onFocus (modBy 10 (idx + 1)))
+
+        Up ->
+            Just (onFocus (modBy 10 (idx + 9)))
+
+        _ ->
+            Nothing
+
+
+pathInput :
+    Handlers msg
+    -> Str
+    -> Int
+    -> Str
+    -> Str
+    -> Str
+    -> Commands.SettingsMark
+    -> Element msg
+pathInput handlers elId idx lbl placeholder value mark =
+    onChange =
+        handlers.onChange
+
+    Element.row [Element.width Element.fill, Element.spacing 8]
+        [ Input.text
+            [ Element.id elId
+            , Element.width Element.fill
+            , Events.onKey (fieldKey handlers idx)
+            ]
+            { onChange = fn v = onChange idx v
+            , text = value
+            , placeholder =
+                Just (Input.placeholder [] (Element.text placeholder))
+            , label =
+                Input.labelLeft [] (Element.el [Font.bold] (Element.text lbl))
+            }
+        , markBadge mark
+        ]
+
+
+plainInput : Handlers msg -> Str -> Int -> Str -> Str -> Str -> Element msg
+plainInput handlers elId idx lbl placeholder value =
+    onChange =
+        handlers.onChange
+
+    Input.text
+        [ Element.id elId
+        , Element.width Element.fill
+        , Events.onKey (fieldKey handlers idx)
+        ]
+        { onChange = fn v = onChange idx v
+        , text = value
+        , placeholder = Just (Input.placeholder [] (Element.text placeholder))
+        , label = Input.labelLeft [] (Element.el [Font.bold] (Element.text lbl))
+        }
+
+
+devicePickerView : Form -> Int -> Element msg
+devicePickerView form cursor =
+    rows =
+        List.indexedMap
+            (fn i path =
+                if i == cursor then
+                    Element.el
+                        [ Element.width Element.fill
+                        , Background.color Theme.selBg
+                        , Font.color Theme.selFg
+                        ]
+                        (Element.text path)
+
+                else
+                    Element.el [Element.width Element.fill] (Element.text path)
+            )
+            form.devices
+
+    Theme.dialogBox 640
+        " Choose Kobo mount "
+        (rows
+            ++ [ Element.text " "
+                , Element.el [Font.color Theme.cyan] (Element.text "↑/↓ choose · Enter select · Esc cancel")
+                ]
+        )
+
+
+view : Handlers msg -> DialogState -> Form -> Element msg
+view handlers state form =
+    case state of
+        SettingsLoading ->
+            Theme.dialogBox 640 " Settings " [Element.text "Loading settings…"]
+
+        SettingsFailed why ->
+            Theme.dialogBox 640
+                " Settings "
+                [ Element.el [Font.color Theme.red] (Element.text why)
+                , Element.text "esc close"
+                ]
+
+        SettingsOpen ->
+            case form.deviceSelected of
+                Just cursor ->
+                    devicePickerView form cursor
+
+                Nothing ->
+                    dialogView handlers form
+
+
+dialogView : Handlers msg -> Form -> Element msg
+dialogView handlers form =
+    title =
+        if form.firstRun then
+            " Welcome to Crossload · Setup "
+
+        else
+            " Settings "
+
+    intro =
+        if form.firstRun then
+            [ Element.text "Crossload copies books between this computer, a Kobo and your reader. Tell it where they live. Nothing is saved until you choose Save and rescan; change it later with ,."
+            , Element.text " "
+            ]
+
+        else
+            []
+
+    browseMark =
+        pathMark
+            0
+            form.browse
+            form.launched.browse
+            form.given.browse
+            form.marks.browse
+
+    outputMark =
+        pathMark
+            1
+            form.output
+            form.launched.output
+            form.given.output
+            form.marks.output
+
+    deviceMark =
+        pathMark
+            2
+            form.device
+            form.launched.device
+            form.given.device
+            form.marks.device
+
+    cardMark =
+        pathMark
+            5
+            form.copyTo
+            form.launched.copyTo
+            form.given.copyTo
+            form.marks.card
+
+    statusText =
+        if form.message /= "" then
+            form.message
+
+        else if form.configPath /= "" then
+            "Save writes these settings to ${form.configPath} and restarts with them."
+
+        else
+            "This session has no settings file to save to."
+
+    statusColor =
+        if form.working then
+            Theme.cyan
+
+        else if String.contains "Connected to " form.message
+            || String.contains "Kobo found" form.message
+        then
+            Theme.green
+
+        else if form.message /= "" then
+            Theme.yellow
+
+        else
+            Theme.panelMuted
+
+    cancelLabel =
+        if form.firstRun then
+            " Skip setup "
+
+        else
+            " Cancel "
+
+    hintText =
+        if form.working then
+            "Working… Ctrl+C quits after completion"
+
+        else if form.firstRun then
+            "Tab/↑/↓ move · Ctrl+U clear · Ctrl+S save · Esc skip setup for now"
+
+        else
+            "Tab/↑/↓ move · Ctrl+U clear · Ctrl+S save · Esc discard and close"
+
+    Theme.dialogBox 704
+        title
+        (intro
+            ++ [ pathInput handlers "settings-browse" 0 "Books *    " "~/Books" form.browse browseMark
+                , pathInput
+                    handlers
+                    "settings-output"
+                    1
+                    "Import *   "
+                    "~/Books/Import"
+                    form.output
+                    outputMark
+                , pathInput
+                    handlers
+                    "settings-device"
+                    2
+                    "Kobo mount "
+                    "(optional)"
+                    form.device
+                    deviceMark
+                , Element.row [Element.spacing 16]
+                    [Input.button
+                        [ Element.id "settings-detect"
+                        , Border.width 1
+                        , Events.onKey (buttonKey handlers 3)
+                        ]
+                        { onPress = Just handlers.onDetect
+                        , label = Element.text " Detect mounted Kobo "
+                        }
+                    ]
+                , plainInput
+                    handlers
+                    "settings-reader"
+                    4
+                    "Reader     "
+                    "crosspoint.local"
+                    form.reader
+                , pathInput
+                    handlers
+                    "settings-card"
+                    5
+                    "Card mount "
+                    "(optional)"
+                    form.copyTo
+                    cardMark
+                , plainInput
+                    handlers
+                    "settings-folder"
+                    6
+                    "Folder     "
+                    "/"
+                    form.folder
+                , Element.text " "
+                , Element.el [Font.color statusColor] (Element.text statusText)
+                , Element.row [Element.spacing 16]
+                    [ Input.button
+                        [ Element.id "settings-test"
+                        , Border.width 1
+                        , Events.onKey (buttonKey handlers 7)
+                        ]
+                        { onPress = Just handlers.onTest
+                        , label = Element.text " Test reader connection "
+                        }
+                    , Input.button
+                        [ Element.id "settings-save"
+                        , Border.width 1
+                        , Events.onKey (buttonKey handlers 8)
+                        ]
+                        { onPress = Just handlers.onSave
+                        , label = Element.text " Save and rescan "
+                        }
+                    , Input.button
+                        [ Element.id "settings-cancel"
+                        , Border.width 1
+                        , Events.onKey (buttonKey handlers 9)
+                        ]
+                        { onPress = Just handlers.onClose
+                        , label = Element.text cancelLabel
+                        }
+                    ]
+                , Element.el [Font.color Theme.cyan] (Element.text hintText)
+                ]
+        )

@@ -53,6 +53,7 @@ helpLines =
     , "e           Correct a local EPUB's title, author or series"
     , "d           Inspect copies; 1-9 asks to delete one; y confirms"
     , "h           What was copied lately, and whether it arrived"
+    , ",           Settings: folders, Kobo detection and reader test"
     , "r           Refresh connected locations"
     , "Esc         Stop copying after this book; close a dialog; otherwise quit"
     , "q / Ctrl+C  Quit after active work finishes"
