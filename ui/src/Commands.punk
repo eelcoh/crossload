@@ -1,4 +1,4 @@
-module Codec exposing
+module Commands exposing
     ( CopiesInfo
     , CopyAsk
     , CopyInfo
@@ -11,36 +11,29 @@ module Codec exposing
     , PageReply
     , RefreshReply
     , RemoveProgress
-    , copiesDecoder
-    , copiesReq
-    , copyOutcomeDecoder
-    , copyPlanDecoder
-    , copyProgressDecoder
-    , copyReq
-    , editDraftDecoder
-    , editOpenReq
-    , editSaveReq
-    , emptyObj
-    , historyDecoder
-    , pageDecoder
-    , pageReq
-    , planReq
-    , refreshDecoder
-    , removeProgressDecoder
-    , removeReq
+    , copiesCmd
+    , copyJob
+    , copyPlanCmd
+    , editOpenCmd
+    , editSaveCmd
+    , errorText
+    , historyCmd
+    , pageCmd
+    , refreshCmd
+    , removeJob
     )
 
+import Platform.Command
 import Json.Decode as D
 import Json.Encode as E
 import Catalog
 
 
-{-| DTO types and JSON encoders/decoders for the host command boundary
-(`ui/punk.toml`).
-
-Kept separate from `Platform.Command` declarations in `Main.punk` until
-`eelcoh/punk#339` enables `Platform.*` imports in sibling modules.
+{-| Host command boundary for the Crossload TUI (`ui/punk.toml`): DTO types,
+JSON encoders/decoders, and `Command.define` / `Command.job` declarations.
 -}
+
+-- TYPES
 
 type alias HistoryEntry =
     { stamp : Str
@@ -141,12 +134,87 @@ type alias EditDraft =
     }
 
 
+-- COMMANDS
+
+refreshCmd : Command () RefreshReply
+refreshCmd =
+    Command.define
+        "catalog.refresh"
+        (fn _ = "{}")
+        (D.parse refreshDecoder)
+
+
+pageCmd : Command { generation : Int, from : Int } PageReply
+pageCmd =
+    Command.define "catalog.page" pageReq (D.parse pageDecoder)
+
+
+historyCmd : Command () (List HistoryEntry)
+historyCmd =
+    Command.define
+        "history.read"
+        (fn _ = "{}")
+        (D.parse historyDecoder)
+
+
+copyPlanCmd : Command { generation : Int, ids : List Str } CopyPlan
+copyPlanCmd =
+    Command.define "books.plan" planReq (D.parse copyPlanDecoder)
+
+
+copyJob : Command.Job { generation : Int, ids : List Str, target : Str, confirmPoor : Bool } CopyProgress CopyOutcome
+copyJob =
+    Command.job
+        "books.copy"
+        copyReq
+        (D.parse copyProgressDecoder)
+        (D.parse copyOutcomeDecoder)
+
+
+copiesCmd : Command { generation : Int, id : Str } CopiesInfo
+copiesCmd =
+    Command.define "books.copies" copiesReq (D.parse copiesDecoder)
+
+
+removeJob : Command.Job { generation : Int, id : Str, copyId : Str } RemoveProgress CopyOutcome
+removeJob =
+    Command.job
+        "books.remove"
+        removeReq
+        (D.parse removeProgressDecoder)
+        (D.parse copyOutcomeDecoder)
+
+
+editOpenCmd : Command { generation : Int, id : Str } EditDraft
+editOpenCmd =
+    Command.define
+        "books.edit.open"
+        editOpenReq
+        (D.parse editDraftDecoder)
+
+
+editSaveCmd : Command { generation : Int, id : Str, title : Str, author : Str, series : Str, seriesIndex : Str } CopyOutcome
+editSaveCmd =
+    Command.define
+        "books.edit.save"
+        editSaveReq
+        (D.parse copyOutcomeDecoder)
+
+
+errorText : Command.Error -> Str
+errorText err =
+    case err of
+        Failed why ->
+            why
+
+        BadReply why ->
+            why
+
+        Cancelled ->
+            "cancelled"
+
+
 -- ENCODERS
-
-emptyObj : () -> Str
-emptyObj _ =
-    "{}"
-
 
 pageReq : { generation : Int, from : Int } -> Str
 pageReq req =

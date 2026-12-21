@@ -1,0 +1,347 @@
+module Overlays exposing
+    ( CopiesDialogState(..)
+    , CopyDialogState(..)
+    , HistoryState(..)
+    , copiesDialog
+    , copyDialog
+    , filterDialog
+    , helpDialog
+    , helpLines
+    , historyDialog
+    )
+
+import Platform.Element
+import Platform.Font
+import Platform.Background
+import Catalog
+import Commands
+import Theme
+
+
+{-| Modal overlay states and views for copy, copies/delete, help, filter,
+and history dialogs.
+-}
+
+type HistoryState
+    = HistoryLoading
+    | HistoryLoaded (List Commands.HistoryEntry)
+    | HistoryFailed Str
+
+
+type CopyDialogState
+    = CopyLoading
+    | CopyFailed Str
+    | CopyReady Commands.CopyPlan (Maybe Commands.CopyAsk)
+
+
+type CopiesDialogState
+    = CopiesLoading
+    | CopiesFailed Str
+    | CopiesReady Commands.CopiesInfo (Maybe Commands.CopyInfo)
+
+
+helpLines : List Str
+helpLines =
+    [ "Navigate: arrows or j/k; Home/End; Page Up/Down"
+    , "Enter       Choose where to copy the selected or marked books"
+    , "Space       Mark or unmark the highlighted book"
+    , "a           Mark or clear all books shown by the current filter"
+    , "/           Search titles and authors; Esc/Enter keep query; Ctrl+U clears"
+    , "            author: title: series: search one field on its own"
+    , "f           Open filters; arrows + Enter or 1-6 select"
+    , "s           Sort by title, then author, then series (ascending)"
+    , "e           Correct a local EPUB's title, author or series"
+    , "d           Inspect copies; 1-9 asks to delete one; y confirms"
+    , "h           What was copied lately, and whether it arrived"
+    , "r           Refresh connected locations"
+    , "Esc         Stop copying after this book; close a dialog; otherwise quit"
+    , "q / Ctrl+C  Quit after active work finishes"
+    , ""
+    , "L / K / C   Local / Kobo / CrossPoint"
+    , "● original   ◐ optimized device copy   · absent   ✗ unreadable"
+    , "⇩ ACSM request: choose Local to fulfill it (activation required)"
+    , "Marked books stay marked when hidden by a filter or search."
+    ]
+
+
+copyDialog : CopyDialogState -> Element msg
+copyDialog state =
+    case state of
+        CopyLoading ->
+            Theme.dialogBox 448 " Copy to " [Element.text "Checking destinations…"]
+
+        CopyFailed why ->
+            Theme.dialogBox 448
+                " Copy to "
+                [ Element.el [Font.color Theme.red] (Element.text why)
+                , Element.text "esc cancel"
+                ]
+
+        CopyReady _ (Just ask) ->
+            Theme.dialogBox 448
+                " Convert? "
+                [ Element.el [Font.color Theme.yellow] (Element.text ask.reason)
+                , Element.text " "
+                , Element.row [Element.spacing 8]
+                    [ Element.el [Font.color Theme.cyan] (Element.text "y")
+                    , Element.text "convert and copy to ${ask.label}"
+                    ]
+                , Element.row [Element.spacing 8]
+                    [ Element.el [Font.color Theme.cyan] (Element.text "esc")
+                    , Element.text "cancel"
+                    ]
+                ]
+
+        CopyReady plan Nothing ->
+            destRows =
+                List.map destinationRow plan.destinations
+
+            Theme.dialogBox 512
+                " ${plan.title} "
+                ([ Element.text plan.header
+                    , Element.text " "
+                    ]
+                    ++ destRows
+                    ++ [ Element.text " "
+                        , Element.row [Element.spacing 8]
+                            [ Element.el
+                                [Font.color Theme.cyan]
+                                (Element.text "esc")
+                            , Element.text "cancel"
+                            ]
+                        ]
+                )
+
+
+destinationRow : Commands.DestinationInfo -> Element msg
+destinationRow dest =
+    keyColor =
+        if dest.status == "blocked" then
+            Theme.panelMuted
+
+        else
+            Theme.cyan
+
+    hintColor =
+        case dest.status of
+            "ready" ->
+                Theme.green
+
+            "ask" ->
+                Theme.yellow
+
+            _ ->
+                Theme.red
+
+    roomPart =
+        if dest.roomLabel == "" then
+            Element.none
+
+        else if dest.roomShort then
+            Element.el [Font.color Theme.red] (Element.text "  ✗ ${dest.roomLabel}")
+
+        else
+            Element.text "  ${dest.roomLabel}"
+
+    Element.row [Element.width Element.fill, Element.spacing 8]
+        [ Element.el [Font.color keyColor] (Element.text dest.key)
+        , Element.el
+            [ Element.width (Element.px 96)
+            , Font.bold
+            ]
+            (Element.text dest.label)
+        , Element.el [Font.color hintColor] (Element.text dest.hint)
+        , roomPart
+        ]
+
+
+copiesDialog : CopiesDialogState -> Element msg
+copiesDialog state =
+    case state of
+        CopiesLoading ->
+            Theme.dialogBox 576 " Copies " [Element.text "Loading copies…"]
+
+        CopiesFailed why ->
+            Theme.dialogBox 576
+                " Copies "
+                [ Element.el [Font.color Theme.red] (Element.text why)
+                , Element.text "esc close"
+                ]
+
+        CopiesReady info maybeConfirm ->
+            copyRows =
+                List.indexedMap copyInfoRow info.copies
+
+            footer =
+                case maybeConfirm of
+                    Just target ->
+                        [ Element.row []
+                            [ Element.el
+                                [Font.color Theme.red]
+                                (Element.text "Delete this ")
+                            , Element.el [Font.bold] (Element.text target.place)
+                            , Element.el
+                                [Font.color Theme.red]
+                                (Element.text " copy? It cannot be undone.")
+                            ]
+                        , Element.text "  ${target.pathLabel}"
+                        , Element.row [Element.spacing 8]
+                            [ Element.el
+                                [Font.color Theme.cyan]
+                                (Element.text "  y")
+                            , Element.text "deletes it · "
+                            , Element.el
+                                [Font.color Theme.cyan]
+                                (Element.text "esc")
+                            , Element.text "keeps it"
+                            ]
+                        ]
+
+                    Nothing ->
+                        [Element.row [Element.spacing 8]
+                            [ Element.el
+                                [Font.color Theme.cyan]
+                                (Element.text "1-9")
+                            , Element.text "delete that copy · "
+                            , Element.el
+                                [Font.color Theme.cyan]
+                                (Element.text "esc")
+                            , Element.text "close"
+                            ]
+                        ]
+
+            Theme.dialogBox 576
+                " Copies · ${info.title} "
+                (copyRows ++ [Element.text " "] ++ footer)
+
+
+copyInfoRow : Int -> Commands.CopyInfo -> Element msg
+copyInfoRow idx copy =
+    key =
+        String.fromInt (idx + 1)
+
+    keyColor =
+        if copy.canDelete then
+            Theme.cyan
+
+        else
+            Theme.panelMuted
+
+    stateColor =
+        case copy.state of
+            "device copy" ->
+                Theme.yellow
+
+            "unreadable" ->
+                Theme.red
+
+            _ ->
+                Theme.green
+
+    Element.column [Element.width Element.fill]
+        [ Element.row [Element.width Element.fill, Element.spacing 8]
+            [ Element.el [Font.color keyColor] (Element.text key)
+            , Element.el
+                [ Element.width (Element.px 88)
+                , Font.bold
+                ]
+                (Element.text copy.place)
+            , Element.el
+                [Element.width (Element.px 80)]
+                (Element.text copy.sizeLabel)
+            , Element.el
+                [ Element.width (Element.px 96)
+                , Font.color stateColor
+                ]
+                (Element.text copy.state)
+            , Element.text copy.blockShort
+            ]
+        , Element.text "     ${copy.pathLabel}"
+        ]
+
+
+helpDialog : Int -> Element msg
+helpDialog offset =
+    lines =
+        List.drop offset helpLines
+            |> List.map Element.text
+
+    Theme.dialogBox 688 " Help · ↑/↓ scroll · ?/Esc close " lines
+
+
+filterDialog : Catalog.Filter -> Int -> Element msg
+filterDialog active cursor =
+    rows =
+        List.indexedMap
+            (fn i flt =
+                check =
+                    if flt == active then
+                        " ✓"
+
+                    else
+                        ""
+
+                label =
+                    "${String.fromInt (i + 1)}  ${Catalog.filterLabel flt}${check}"
+
+                if i == cursor then
+                    Element.el
+                        [ Element.width Element.fill
+                        , Background.color Theme.selBg
+                        , Font.color Theme.selFg
+                        ]
+                        (Element.text label)
+
+                else
+                    Element.el [Element.width Element.fill] (Element.text label)
+            )
+            Catalog.allFilters
+
+    Theme.dialogBox 416 " Filter · ↑/↓ Enter · Esc cancel " rows
+
+
+historyDialog : HistoryState -> Element msg
+historyDialog state =
+    body =
+        case state of
+            HistoryLoading ->
+                [Element.text "Reading history…"]
+
+            HistoryFailed why ->
+                [Element.el [Font.color Theme.red] (Element.text "Could not read history: ${why}")]
+
+            HistoryLoaded items ->
+                if List.isEmpty items then
+                    [Element.text "Nothing copied yet, or the record has not been kept."]
+
+                else
+                    List.map
+                        (fn h =
+                            outcomeEl =
+                                if h.ok then
+                                    Element.el
+                                        [Font.color Theme.green]
+                                        (Element.text "copied")
+
+                                else
+                                    Element.el
+                                        [Font.color Theme.red]
+                                        (Element.text "failed: ${h.detail}")
+
+                            Element.row
+                                [ Element.width Element.fill
+                                , Element.spacing 16
+                                ]
+                                [ Element.text h.stamp
+                                , Element.el
+                                    [ Element.width Element.fill
+                                    , Font.bold
+                                    ]
+                                    (Element.text h.title)
+                                , Element.text h.to
+                                , outcomeEl
+                                ]
+                        )
+                        items
+
+    Theme.dialogBox 704 " Copied lately · Esc close " body

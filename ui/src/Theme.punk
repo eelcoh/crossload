@@ -1,0 +1,133 @@
+module Theme exposing
+    ( cyan
+    , dialogBox
+    , green
+    , panelBg
+    , panelMuted
+    , progressBar
+    , red
+    , selBg
+    , selFg
+    , spinnerFrame
+    , yellow
+    )
+
+import Platform.Element
+import Platform.Font
+import Platform.Background
+import Platform.Border
+
+
+{-| Shared palette and chrome helpers for the Crossload TUI. -}
+
+green : Element.Color
+green =
+    Element.rgb255 0 205 0
+
+
+yellow : Element.Color
+yellow =
+    Element.rgb255 205 205 0
+
+
+red : Element.Color
+red =
+    Element.rgb255 205 0 0
+
+
+cyan : Element.Color
+cyan =
+    Element.rgb255 0 205 205
+
+
+panelBg : Element.Color
+panelBg =
+    Element.rgb255 20 20 35
+
+
+panelMuted : Element.Color
+panelMuted =
+    Element.rgb255 150 150 160
+
+
+selBg : Element.Color
+selBg =
+    Element.rgb255 220 220 220
+
+
+selFg : Element.Color
+selFg =
+    Element.rgb255 15 15 20
+
+
+spinnerFrame : Int -> Str
+spinnerFrame n =
+    case modBy 10 n of
+        0 ->
+            "⠋"
+
+        1 ->
+            "⠙"
+
+        2 ->
+            "⠹"
+
+        3 ->
+            "⠸"
+
+        4 ->
+            "⠼"
+
+        5 ->
+            "⠴"
+
+        6 ->
+            "⠦"
+
+        7 ->
+            "⠧"
+
+        8 ->
+            "⠇"
+
+        _ ->
+            "⠏"
+
+
+dialogBox : Int -> Str -> List (Element msg) -> Element msg
+dialogBox maxWidth title children =
+    Element.column
+        [ Element.centerX
+        , Element.centerY
+        , Element.width (Element.maximum maxWidth Element.fill)
+        , Border.width 1
+        , Border.title title
+        , Background.color panelBg
+        , Element.paddingXY 8 0
+        ]
+        children
+
+
+progressBar : Int -> Int -> Element msg
+progressBar done total =
+    barWidth =
+        24
+
+    filled =
+        if total <= 0 then
+            0
+
+        else
+            min barWidth ((done * barWidth) // total)
+
+    empty =
+        max 0 (barWidth - filled)
+
+    Element.row []
+        [ Element.el [Font.bold] (Element.text "Copying ")
+        , Element.el
+            [Font.color green]
+            (Element.text (String.repeat filled "█"))
+        , Element.text (String.repeat empty "░")
+        , Element.el [Font.bold] (Element.text " ${String.fromInt done} of ${String.fromInt total} books")
+        ]

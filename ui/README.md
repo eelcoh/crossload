@@ -5,7 +5,8 @@ Incremental port of Crossload's terminal interface to
 
 ## What is ported
 
-- **Catalog screen** (`ui/src/Main.punk`):
+- **Catalog screen** (`ui/src/`):
+  - Split into an acyclic 7-module DAG: `Main.punk` (TEA wiring and key dispatch), `Catalog.punk` (pure filtering, sorting, search, and marking), `Commands.punk` (DTOs, JSON codecs, and `Platform.Command` declarations), `Theme.punk` (palette, spinner, dialog chrome, progress bar), `View.punk` (main catalog layout), `Overlays.punk` (copy, copies/delete, help, filter, and history overlays), and `Edit.punk` (metadata edit dialog; `Edit.Form` stays flat on `Main.Model` due to `eelcoh/punk#338`).
   - `Element.indexedTable` + `Element.scrollbarY` + `Element.inView` with pinned header (`Mark`, `L K C`, `Title`, `Author`, `Size`).
   - `Local` / `Kobo` / `CrossPoint` location status pills, selected-book detail panel, key hints bar, braille spinner while scanning or transferring, and a multi-book progress bar.
   - Navigation (`↑`/`↓`/`j`/`k`, `Home`/`End`, `PgUp`/`PgDn`), sorting (`s` cycles title → author → series keeping selected book), marking (`Space`, `a`), and search (`/` with `Input.text`, `author:`/`title:`/`series:` prefixes, `Ctrl+U` clear, `Esc`/`Enter` keep query).
@@ -19,17 +20,17 @@ Incremental port of Crossload's terminal interface to
 - **Standalone adapter & sim suite** (`ui/host/`):
   - Implements `crossload_ui::Commands` over `crossload::books::Library`, `crossload::acsm::fulfil`, `crossload::books::correct`, and `crossload::history::Record`.
   - Host-side safety enforcement: `books.copy` re-checks destination eligibility and `confirmPoor` before writing; `books.remove` delegates to `crossload::books::remove` (mounted card only, at least two copies, not Kobo-locked, not unreadable, SHA-256 readback match); `books.edit.save` writes a corrected copy in `import/` and leaves the original untouched.
-  - Kept outside the root Cargo workspace while `eelcoh/punk` `v0.1.10` (`Element.table` + overlays) is unreleased, so default `crossload` CI stays green and self-contained without needing `../punk`.
+  - Kept outside the root Cargo workspace while `eelcoh/punk` `v0.1.10` (`Element.table`, overlays, and sibling `Platform.*` modules) is unreleased, so default `crossload` CI stays green and self-contained without needing `../punk`.
 
 ## Building and testing locally
 
-CI builds and tests `ui/host/` in `.github/workflows/punk-ui.yml` against the pinned `eelcoh/punk` commit `e470c0a6812dee513b48d124274eb3b672a7b481` (until `v0.1.10` with `Element.table` and overlays is released). Locally, check out `eelcoh/punk` at that commit next to `crossload` and build it with `zig build`:
+CI builds and tests `ui/host/` in `.github/workflows/punk-ui.yml` against the pinned `eelcoh/punk` commit `e9eb7f2b46dee30af2c1f0e25eedd83e3f01faac` (until `v0.1.10` with `Element.table`, overlays, and `#339` is released). Locally, check out `eelcoh/punk` at that commit next to `crossload` and build it with `zig build`:
 
 ```sh
 export PUNK="$PWD/../punk/zig-out/bin/punk"
 export PUNK_VERSION_PIN="$("$PUNK" --version | head -n 1)"
 
-"$PUNK" fmt --check ui/src/Main.punk
+"$PUNK" fmt --check ui/src/*.punk
 "$PUNK" check --json ui/src/Main.punk | jq -e '.errors == 0 and .warnings == 0'
 "$PUNK" check --schema ui/src/Main.punk
 cargo test --locked --manifest-path ui/host/Cargo.toml

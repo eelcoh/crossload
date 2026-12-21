@@ -1,0 +1,423 @@
+module View exposing
+    ( detailView
+    , headerView
+    , hintsView
+    , listView
+    , statusView
+    , toolbarView
+    )
+
+import Platform.Tui
+import Platform.Element
+import Platform.Font
+import Platform.Background
+import Platform.Border
+import Platform.Events
+import Platform.Input
+import Catalog
+import Theme
+
+
+{-| Main catalog screen layout: header pills, toolbar/search bar, book table,
+detail panel, key hints bar, and status/progress line.
+-}
+
+headerView : Catalog.PlaceStatuses -> Element msg
+headerView places =
+    Element.row [Element.width Element.fill, Element.spacing 16]
+        [ Element.row []
+            [ Element.el [Font.bold] (Element.text "Crossload")
+            , Element.text " · Books"
+            ]
+        , Element.el [Element.width Element.fill]
+            (Element.row [Element.alignRight, Element.spacing 16]
+                [ pillView "Local" places.local
+                , pillView "Kobo" places.kobo
+                , pillView "CrossPoint" places.crossPoint
+                ]
+            )
+        ]
+
+
+pillView : Str -> Catalog.PlaceInfo -> Element msg
+pillView name info =
+    case info.state of
+        "ready" ->
+            warnPart =
+                if info.unreadable > 0 then
+                    [Element.el [Font.color Theme.yellow] (Element.text " ⚠${String.fromInt info.unreadable}")]
+
+                else
+                    []
+
+            Element.row []
+                ([ Element.el [Font.color Theme.green] (Element.text "● ")
+                    , Element.el [Font.bold] (Element.text name)
+                    , Element.text " ${String.fromInt info.count}"
+                    ]
+                    ++ warnPart
+                )
+
+        "checking" ->
+            Element.row []
+                [ Element.el [Font.color Theme.cyan] (Element.text "◌ ")
+                , Element.el [Font.bold] (Element.text name)
+                , Element.text " checking"
+                ]
+
+        "unconfigured" ->
+            Element.text "· ${name} not configured"
+
+        _ ->
+            Element.row []
+                [ Element.el [Font.color Theme.yellow] (Element.text "⚠ ")
+                , Element.el [Font.bold] (Element.text name)
+                , Element.el
+                    [Font.color Theme.yellow]
+                    (Element.text " ${info.detail}")
+                ]
+
+
+toolbarView :
+    { searching : Bool
+    , query : Str
+    , activeFilter : Catalog.Filter
+    , sort : Catalog.Sort
+    , totalCount : Int
+    , markedCount : Int
+    , onSearch : Str -> msg
+    , onSearchKey : Tui.Key -> Maybe msg
+    }
+    -> List Catalog.Book
+    -> Element msg
+toolbarView cfg visible =
+    if cfg.searching then
+        Input.text
+            [ Element.id "search"
+            , Element.width Element.fill
+            , Events.onKey cfg.onSearchKey
+            ]
+            { onChange = cfg.onSearch
+            , text = cfg.query
+            , placeholder = Just (Input.placeholder [] (Element.text "title, author, or author:/title:/series:"))
+            , label =
+                Input.labelLeft
+                    []
+                    (Element.el [Font.color Theme.cyan] (Element.text "/"))
+            }
+
+    else
+        queryPart =
+            if cfg.query == "" then
+                ""
+
+            else
+                "· matching ${cfg.query}  "
+
+        markedPart =
+            if cfg.markedCount == 0 then
+                Element.none
+
+            else
+                Element.el [Font.color Theme.green] (Element.text "✓ ${String.fromInt cfg.markedCount} marked")
+
+        Element.row [Element.width Element.fill, Element.spacing 8]
+            [ Element.el
+                [Font.bold]
+                (Element.text (Catalog.filterLabel cfg.activeFilter))
+            , Element.text "${queryPart}${String.fromInt (List.length visible)} of ${String.fromInt cfg.totalCount}${Catalog.sortLabel cfg.sort}"
+            , markedPart
+            ]
+
+
+listView :
+    { readingError : Maybe Str
+    , isLoading : Bool
+    , totalCount : Int
+    , selected : Int
+    , marked : List Str
+    }
+    -> List Catalog.Book
+    -> Element msg
+listView cfg visible =
+    body =
+        if List.isEmpty visible then
+            emptyText =
+                case cfg.readingError of
+                    Just why ->
+                        "Could not read library: ${why}"
+
+                    Nothing ->
+                        if cfg.isLoading then
+                            "Discovering books…"
+
+                        else if cfg.totalCount == 0 then
+                            "No books found."
+
+                        else
+                            "No books match this filter or search."
+
+            Element.el [Element.padding 8] (Element.text emptyText)
+
+        else
+            Element.indexedTable
+                [ Element.width Element.fill
+                , Element.height Element.fill
+                , Element.scrollbarY
+                , Element.spacingXY 8 0
+                ]
+                { data = visible
+                , columns =
+                    [ { header = Element.el [Font.bold] (Element.text " ")
+                        , width = Element.px 8
+                        , view =
+                            fn i bk =
+                                mark =
+                                    if List.member bk.id cfg.marked then
+                                        Element.el
+                                            [Font.color Theme.green]
+                                            (Element.text "✓")
+
+                                    else
+                                        Element.text " "
+
+                                rowEl i cfg.selected mark
+                        }
+                    , { header = Element.el [Font.bold] (Element.text "L K C")
+                        , width = Element.px 40
+                        , view =
+                            fn i bk =
+                                rowEl
+                                    i
+                                    cfg.selected
+                                    (presenceRow bk (i == cfg.selected))
+                        }
+                    , { header = Element.el [Font.bold] (Element.text "Title")
+                        , width = Element.fillPortion 3
+                        , view =
+                            fn i bk =
+                                rowEl i cfg.selected (Element.text bk.title)
+                        }
+                    , { header = Element.el [Font.bold] (Element.text "Author")
+                        , width = Element.fillPortion 2
+                        , view =
+                            fn i bk =
+                                rowEl i cfg.selected (Element.text bk.author)
+                        }
+                    , { header = Element.el [Font.bold, Font.alignRight] (Element.text "Size")
+                        , width = Element.px 80
+                        , view =
+                            fn i bk =
+                                rowEl
+                                    i
+                                    cfg.selected
+                                    (Element.el
+                                        [Element.alignRight]
+                                        (Element.text bk.detail)
+                                    )
+                        }
+                    ]
+                }
+
+    Element.el
+        [ Element.width Element.fill
+        , Element.height Element.fill
+        , Border.width 1
+        , Border.title " Books "
+        ]
+        body
+
+
+rowEl : Int -> Int -> Element msg -> Element msg
+rowEl i selected child =
+    if i == selected then
+        Element.el
+            [ Element.width Element.fill
+            , Element.inView
+            , Background.color Theme.selBg
+            , Font.color Theme.selFg
+            , Font.bold
+            ]
+            child
+
+    else
+        Element.el [Element.width Element.fill] child
+
+
+presenceRow : Catalog.Book -> Bool -> Element msg
+presenceRow bk selected =
+    if bk.kind == "ACSM" then
+        if selected then
+            Element.text "  ⇩  "
+
+        else
+            Element.el [Font.color Theme.yellow] (Element.text "  ⇩  ")
+
+    else
+        Element.row [Element.spacing 8]
+            [ placeGlyph bk.local selected
+            , placeGlyph bk.kobo selected
+            , placeGlyph bk.crossPoint selected
+            ]
+
+
+placeGlyph : Str -> Bool -> Element msg
+placeGlyph st selected =
+    case st of
+        "present" ->
+            if selected then
+                Element.text "●"
+
+            else
+                Element.el [Font.color Theme.green] (Element.text "●")
+
+        "optimized" ->
+            if selected then
+                Element.text "◐"
+
+            else
+                Element.el [Font.color Theme.yellow] (Element.text "◐")
+
+        "broken" ->
+            if selected then
+                Element.text "✗"
+
+            else
+                Element.el [Font.color Theme.red] (Element.text "✗")
+
+        _ ->
+            Element.text "·"
+
+
+detailView : Int -> List Catalog.Book -> Element msg
+detailView selected visible =
+    case List.drop selected visible |> List.head of
+        Nothing ->
+            Element.none
+
+        Just bk ->
+            title =
+                if bk.author == "" then
+                    " ${bk.title} "
+
+                else
+                    " ${bk.title} · ${bk.author} "
+
+            if bk.kind == "ACSM" then
+                Element.column
+                    [ Element.width Element.fill
+                    , Border.width 1
+                    , Border.title title
+                    , Element.paddingXY 8 0
+                    ]
+                    [ Element.row [Element.spacing 8]
+                        [ Element.el [Font.bold] (Element.text "Source  ")
+                        , Element.el [Font.color Theme.yellow] (Element.text "ACSM import request")
+                        , Element.text " · choose Local to fulfil it"
+                        ]
+                    , Element.row [Element.spacing 8]
+                        [ Element.el [Font.bold] (Element.text "Path    ")
+                        , Element.text bk.pathLabel
+                        ]
+                    ]
+
+            else
+                sourceColor =
+                    if bk.optimized then
+                        Theme.yellow
+
+                    else if bk.unreadable then
+                        Theme.red
+
+                    else
+                        Theme.green
+
+                seriesRow =
+                    if bk.series == "" then
+                        []
+
+                    else
+                        [Element.row [Element.spacing 8]
+                            [ Element.el [Font.bold] (Element.text "Series  ")
+                            , Element.text bk.series
+                            ]
+                        ]
+
+                Element.column
+                    [ Element.width Element.fill
+                    , Border.width 1
+                    , Border.title title
+                    , Element.paddingXY 8 0
+                    ]
+                    ([ Element.row [Element.spacing 8]
+                        [ Element.el [Font.bold] (Element.text "Source  ")
+                        , Element.el [Font.color sourceColor] (Element.text "${bk.preferredPlace} · ${bk.preferredFormat}")
+                        , Element.text " · ${bk.detail}"
+                        ]
+                        , Element.row [Element.spacing 8]
+                            [ Element.el [Font.bold] (Element.text "Path    ")
+                            , Element.text bk.pathLabel
+                            ]
+                        ]
+                        ++ seriesRow
+                    )
+
+
+hintsView : Str -> Element msg
+hintsView line =
+    Element.el
+        [ Element.width Element.fill
+        , Font.color Theme.cyan
+        ]
+        (Element.text line)
+
+
+isSuccessStatus : Str -> Bool
+isSuccessStatus text =
+    String.contains "verified" text
+        || String.startsWith "Deleted " text
+        || String.startsWith "Imported " text
+        || String.startsWith "Saved " text
+
+
+statusView :
+    { isWorking : Bool
+    , isError : Bool
+    , tick : Int
+    , status : Str
+    , copyProgress : Maybe { done : Int, total : Int }
+    }
+    -> Element msg
+statusView cfg =
+    statusLine =
+        if cfg.isWorking then
+            frame =
+                Theme.spinnerFrame cfg.tick
+
+            Element.row []
+                [ Element.el [Font.color Theme.cyan] (Element.text "${frame} ")
+                , Element.text cfg.status
+                ]
+
+        else if cfg.isError then
+            Element.el [Font.color Theme.red] (Element.text "✗ ${cfg.status}")
+
+        else if isSuccessStatus cfg.status then
+            Element.el [Font.color Theme.green] (Element.text "✓ ${cfg.status}")
+
+        else
+            Element.text "· ${cfg.status}"
+
+    case cfg.copyProgress of
+        Just c ->
+            if c.total > 1 then
+                Element.column [Element.width Element.fill]
+                    [ Theme.progressBar c.done c.total
+                    , statusLine
+                    ]
+
+            else
+                statusLine
+
+        Nothing ->
+            statusLine
