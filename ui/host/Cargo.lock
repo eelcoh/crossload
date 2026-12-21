@@ -394,6 +394,7 @@ dependencies = [
  "crossload-adobe",
  "crossload-kobo",
  "crossload-ui",
+ "lopdf",
  "punk-tui",
  "serde",
  "serde_json",

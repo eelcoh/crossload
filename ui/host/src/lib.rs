@@ -1,22 +1,29 @@
-//! Host adapter implementing `crossload_ui::Commands` over crossload's existing read-only
+//! Host adapter implementing `crossload_ui::Commands` over crossload's existing
 //! [`Library`] and [`history::Record`].
 //!
 //! Safety boundaries enforced here:
-//! - Read-only: PR 1 never writes, deletes, or mutates books or devices (discovery reads only,
-//!   without persisting the cache or touching import/card/kobo).
-//! - Opaque IDs: books are identified to the punk UI by opaque IDs (`b0`, `b1`, ...); no raw
-//!   filesystem paths are used as command authority.
-//! - Bounded replies: `catalog.page` and `history.read` stop adding entries before 48 KiB, safely
-//!   under `punk-tui`'s 64 KiB reply limit.
+//! - Opaque IDs: books (`bN`), ACSM requests (`aN`), and copies (`cN`) are identified to the
+//!   punk UI by opaque IDs scoped to the active scan `generation`; raw filesystem paths never
+//!   cross the command boundary in requests or replies.
+//! - Bounded replies and progress: `catalog.page` and `history.read` stop adding entries before
+//!   48 KiB, and every reply and progress string is bounded in both display width and UTF-8 bytes
+//!   via `shorten`/`tail`, safely under `punk-tui`'s 64 KiB cap.
+//! - Host-side enforcement: `books.copy` re-checks destination eligibility and `confirmPoor`
+//!   before writing; `books.remove` delegates to [`crossload::books::remove`], enforcing mounted
+//!   card only, at least two copies, not Kobo-locked, not unreadable, and SHA-256 readback match.
+//! - Mutex discipline: `self.state` is never held across filesystem, device, or network I/O.
 
 use std::sync::Mutex;
 
 use ambit_caps::Clock;
-use crossload::books::{Book, Library, Place, Scan, Snapshot};
+use crossload::acsm;
+use crossload::books::{self, Book, Library, Place, Scan, Snapshot};
 use crossload::cache;
+use crossload::format::Format;
 use crossload::history;
+use crossload::pdf::Verdict;
 use crossload_ui::{Commands, WithCommands};
-use punk_tui::Cancel;
+use punk_tui::{Cancel, Job};
 use serde::{Deserialize, Serialize};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -25,10 +32,17 @@ const MAX_PAGE_ITEMS: usize = 25;
 const MAX_HISTORY_ENTRIES: usize = 200;
 const PLACES: [Place; 3] = [Place::Local, Place::Kobo, Place::CrossPoint];
 
+#[derive(Clone, Debug)]
+enum StoredEntry {
+    Book(Book),
+    Acsm(String),
+}
+
 #[derive(Debug, Default)]
 struct State {
     generation: u64,
     snapshot: Snapshot,
+    entries: Vec<(String, StoredEntry)>,
     books: Vec<BookDto>,
 }
 
@@ -48,7 +62,7 @@ impl CatalogHost {
 
     fn scan_library(&self, cancel: &Cancel) -> Result<Snapshot, String> {
         let mut scan = Scan::new();
-        let index = cache::Index::open(None, self.library.clock.clone());
+        let index = cache::Index::open(self.library.cache.clone(), self.library.clock.clone());
         for place in PLACES {
             if cancel.cancelled() {
                 return Err("cancelled".to_string());
@@ -70,7 +84,168 @@ impl CatalogHost {
             }
             scan.finished(place, Ok(()));
         }
+        index.save();
         Ok(scan.snapshot())
+    }
+
+    /// Resolves unique opaque entry IDs for `generation`, returning cloned data with the lock
+    /// already dropped so callers never hold `self.state` across I/O.
+    fn resolve_entries(
+        &self,
+        generation: u64,
+        ids: &[String],
+    ) -> Result<(Snapshot, Vec<(String, StoredEntry)>), String> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if generation != state.generation {
+            return Err("Library changed; refresh and try again.".to_string());
+        }
+        let mut seen = Vec::with_capacity(ids.len());
+        let mut resolved = Vec::with_capacity(ids.len());
+        for id in ids {
+            if seen.iter().any(|prev: &String| prev == id) {
+                continue;
+            }
+            if let Some((_, entry)) = state.entries.iter().find(|(eid, _)| eid == id) {
+                seen.push(id.clone());
+                resolved.push((id.clone(), entry.clone()));
+            }
+        }
+        Ok((state.snapshot.clone(), resolved))
+    }
+
+    fn run_copy(
+        &self,
+        arg: &str,
+        is_cancelled: impl Fn() -> bool,
+        on_progress: impl Fn(String),
+    ) -> Result<String, String> {
+        let req: CopyRequest = serde_json::from_str(arg).map_err(|e| e.to_string())?;
+        let target = parse_place(&req.target)?;
+        let (snapshot, resolved) = self.resolve_entries(req.generation, &req.ids)?;
+        if resolved.is_empty() {
+            return Err("No books selected.".to_string());
+        }
+
+        let mut blocked = None;
+        let mut kept = Vec::new();
+        for (_, entry) in resolved {
+            match destination_status(&snapshot, &entry, target) {
+                DestState::Ask(_, reason) if !req.confirm_poor => {
+                    return Err(shorten(&reason, 180));
+                }
+                DestState::Ready(_) | DestState::Ask(_, _) => kept.push(entry),
+                DestState::Blocked(_, reason) => {
+                    if blocked.is_none() {
+                        blocked = Some(reason);
+                    }
+                }
+            }
+        }
+
+        if kept.is_empty() {
+            return Err(shorten(
+                blocked.as_deref().unwrap_or("Nothing left to copy there."),
+                180,
+            ));
+        }
+
+        let total = kept.len();
+        let mut copied = 0usize;
+        let mut last = String::new();
+        let mut failures = Vec::new();
+        let mut stopped = false;
+
+        for (i, entry) in kept.iter().enumerate() {
+            if is_cancelled() {
+                stopped = true;
+                break;
+            }
+            let entry_title = entry_title(entry);
+            let initial_text = if total > 1 {
+                format!("{entry_title}…")
+            } else {
+                match entry {
+                    StoredEntry::Acsm(_) => "Fulfilling ACSM and importing EPUB…".to_string(),
+                    StoredEntry::Book(_) => {
+                        format!("Copying to {} and verifying…", target.label())
+                    }
+                }
+            };
+            emit_copy_progress(&on_progress, i, total, &initial_text);
+
+            let notes = Mutex::new(Vec::new());
+            let progress = |text: &str| {
+                if text.starts_with("Note:")
+                    && let Ok(mut list) = notes.lock()
+                {
+                    list.push(text.to_owned());
+                }
+                emit_copy_progress(&on_progress, i, total, text);
+            };
+
+            let result = match entry {
+                StoredEntry::Book(book) => books::transfer(&self.library, book, target, &progress),
+                StoredEntry::Acsm(path) => acsm::fulfil(&self.library, path, &progress),
+            };
+            let notes = notes.into_inner().unwrap_or_default();
+            match result {
+                Ok(message) => {
+                    copied += 1;
+                    last = std::iter::once(message)
+                        .chain(notes)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                }
+                Err(err) => {
+                    let msg = if total > 1 {
+                        format!("{entry_title}: {err:#}")
+                    } else {
+                        format!("{err:#}")
+                    };
+                    failures.push(msg);
+                }
+            }
+        }
+
+        if stopped && copied == 0 && total == 1 {
+            return Err("Stopped on request.".to_string());
+        }
+        if total == 1 && failures.is_empty() {
+            return serde_json::to_string(&CopyReply {
+                summary: shorten(&last, 200),
+            })
+            .map_err(|e| e.to_string());
+        }
+        if total == 1 {
+            return Err(shorten(&failures[0], 200));
+        }
+
+        let mut summary = format!(
+            "Copied {} of {} to {}.",
+            copied,
+            books::books(total),
+            target.label()
+        );
+        if stopped {
+            summary.push_str(" Stopped on request.");
+        }
+        if !failures.is_empty() {
+            summary.push_str(&format!(
+                " {} failed: {}{}",
+                failures.len(),
+                failures
+                    .iter()
+                    .take(2)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("; "),
+                if failures.len() > 2 { "; …" } else { "" }
+            ));
+        }
+        serde_json::to_string(&CopyReply {
+            summary: shorten(&summary, 220),
+        })
+        .map_err(|e| e.to_string())
     }
 }
 
@@ -78,17 +253,24 @@ impl Commands for CatalogHost {
     fn catalog_refresh(&self, _arg: &str, cancel: &Cancel) -> Result<String, String> {
         let snapshot = self.scan_library(cancel)?;
         let places = place_statuses(&snapshot);
-        let books: Vec<BookDto> = snapshot
-            .books
-            .iter()
-            .enumerate()
-            .map(|(i, book)| to_book_dto(i, book, &self.library))
-            .collect();
+        let mut entries = Vec::with_capacity(snapshot.books.len() + snapshot.acsm.len());
+        let mut books = Vec::with_capacity(snapshot.books.len() + snapshot.acsm.len());
+        for (i, book) in snapshot.books.iter().enumerate() {
+            let id = format!("b{i}");
+            books.push(to_book_dto(&id, book, &self.library));
+            entries.push((id, StoredEntry::Book(book.clone())));
+        }
+        for (i, path) in snapshot.acsm.iter().enumerate() {
+            let id = format!("a{i}");
+            books.push(to_acsm_dto(&id, path, &self.library));
+            entries.push((id, StoredEntry::Acsm(path.clone())));
+        }
         let total = books.len();
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.generation += 1;
         let generation = state.generation;
         state.snapshot = snapshot;
+        state.entries = entries;
         state.books = books;
         serde_json::to_string(&RefreshReply {
             generation,
@@ -162,9 +344,253 @@ impl Commands for CatalogHost {
         }
         serde_json::to_string(&HistoryReply { entries }).map_err(|e| e.to_string())
     }
+
+    fn books_plan(&self, arg: &str, cancel: &Cancel) -> Result<String, String> {
+        let req: PlanRequest = serde_json::from_str(arg).map_err(|e| e.to_string())?;
+        let (snapshot, resolved) = self.resolve_entries(req.generation, &req.ids)?;
+        if resolved.is_empty() {
+            return Err("No books selected.".to_string());
+        }
+        let single = resolved.len() == 1;
+        let ids: Vec<String> = resolved.iter().map(|(id, _)| id.clone()).collect();
+        let wanted_bytes: u64 = resolved
+            .iter()
+            .filter_map(|(_, entry)| match entry {
+                StoredEntry::Book(book) => book.preferred().map(|c| c.size),
+                StoredEntry::Acsm(_) => None,
+            })
+            .sum();
+
+        let title = if single {
+            shorten(&format!("Copy to · {}", entry_title(&resolved[0].1)), 48)
+        } else {
+            shorten(&format!("Copy {} to", books::books(resolved.len())), 48)
+        };
+        let header = match &resolved[0].1 {
+            StoredEntry::Book(book) if single => match book.preferred() {
+                Some(copy) => shorten(
+                    &format!("from {} · {}", copy.place.label(), format_size(copy.size)),
+                    64,
+                ),
+                None => "no usable copy".to_string(),
+            },
+            StoredEntry::Acsm(_) if single => "from a local ACSM request".to_string(),
+            _ => shorten(
+                &format!(
+                    "{} marked · {}",
+                    books::books(resolved.len()),
+                    format_size(wanted_bytes)
+                ),
+                64,
+            ),
+        };
+
+        let mut destinations = Vec::with_capacity(3);
+        for (key, wire, place) in [
+            ("1", "local", Place::Local),
+            ("2", "kobo", Place::Kobo),
+            ("3", "crossPoint", Place::CrossPoint),
+        ] {
+            if cancel.cancelled() {
+                return Err("cancelled".to_string());
+            }
+            let mut ready_count = 0usize;
+            let mut asking = false;
+            let mut hint = String::new();
+            let mut reason = String::new();
+            let mut blocked_short = String::new();
+            for (_, entry) in &resolved {
+                match destination_status(&snapshot, entry, place) {
+                    DestState::Ready(short) => {
+                        ready_count += 1;
+                        if hint.is_empty() {
+                            hint = short.to_string();
+                        }
+                    }
+                    DestState::Ask(short, full) => {
+                        ready_count += 1;
+                        asking = true;
+                        if hint.is_empty() {
+                            hint = short.to_string();
+                        }
+                        if reason.is_empty() {
+                            reason = full;
+                        }
+                    }
+                    DestState::Blocked(short, full) => {
+                        if blocked_short.is_empty() {
+                            blocked_short = short.to_string();
+                        }
+                        if reason.is_empty() && ready_count == 0 {
+                            reason = full;
+                        }
+                    }
+                }
+            }
+            let (status, display_hint, display_reason) = if ready_count == 0 {
+                ("blocked", blocked_short, reason)
+            } else if asking {
+                (
+                    "ask",
+                    if single {
+                        hint
+                    } else if ready_count == resolved.len() {
+                        format!("copy all {ready_count}")
+                    } else {
+                        format!(
+                            "copy {ready_count} of {}, rest {blocked_short}",
+                            resolved.len()
+                        )
+                    },
+                    reason,
+                )
+            } else {
+                (
+                    "ready",
+                    if single {
+                        hint
+                    } else if ready_count == resolved.len() {
+                        format!("copy all {ready_count}")
+                    } else {
+                        format!(
+                            "copy {ready_count} of {}, rest {blocked_short}",
+                            resolved.len()
+                        )
+                    },
+                    String::new(),
+                )
+            };
+
+            let (room_label, room_short) = if ready_count > 0 {
+                match books::room(&self.library, place) {
+                    Some(free) => (
+                        shorten(&format!("{} free", format_size(free)), 24),
+                        free < wanted_bytes,
+                    ),
+                    None => ("free unknown".to_string(), false),
+                }
+            } else {
+                (String::new(), false)
+            };
+
+            destinations.push(DestinationDto {
+                key,
+                place: wire,
+                label: shorten(place.label(), 24),
+                status,
+                hint: shorten(&display_hint, 48),
+                reason: shorten(&display_reason, 180),
+                room_label,
+                room_short,
+            });
+        }
+
+        serde_json::to_string(&PlanReply {
+            generation: req.generation,
+            ids,
+            title,
+            header,
+            destinations,
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn books_copy(&self, arg: &str, job: &Job) -> Result<String, String> {
+        self.run_copy(arg, || job.cancelled(), |msg| job.progress(msg))
+    }
+
+    fn books_copies(&self, arg: &str, _cancel: &Cancel) -> Result<String, String> {
+        let req: CopiesRequest = serde_json::from_str(arg).map_err(|e| e.to_string())?;
+        let (_, resolved) = self.resolve_entries(req.generation, std::slice::from_ref(&req.id))?;
+        let Some((_, entry)) = resolved.first() else {
+            return Err("That book is gone; refresh and look again.".to_string());
+        };
+        let StoredEntry::Book(book) = entry else {
+            return Err("An import request has no copies to delete.".to_string());
+        };
+        let copies = book
+            .copies
+            .iter()
+            .enumerate()
+            .take(9)
+            .map(|(idx, copy)| {
+                let (can_delete, block_short, block_reason) =
+                    match removal_status(&self.library, book, copy) {
+                        RemovalState::Ready => (true, String::new(), String::new()),
+                        RemovalState::Blocked(short, full) => {
+                            (false, shorten(short, 24), shorten(&full, 180))
+                        }
+                    };
+                let state = if copy.sha.is_empty() {
+                    "unreadable"
+                } else if copy.optimized {
+                    "device copy"
+                } else {
+                    "original"
+                };
+                CopyInfoDto {
+                    copy_id: format!("c{idx}"),
+                    place: shorten(copy.place.label(), 24),
+                    size_label: shorten(&format_size(copy.size), 24),
+                    state,
+                    path_label: display_path(&self.library, Some(copy)),
+                    can_delete,
+                    block_short,
+                    block_reason,
+                }
+            })
+            .collect();
+
+        serde_json::to_string(&CopiesReply {
+            generation: req.generation,
+            book_id: req.id,
+            title: shorten(&book.title, 48),
+            copies,
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn books_remove(&self, arg: &str, job: &Job) -> Result<String, String> {
+        let req: RemoveRequest = serde_json::from_str(arg).map_err(|e| e.to_string())?;
+        let (book, place, path) = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if req.generation != state.generation {
+                return Err("Library changed; refresh and try again.".to_string());
+            }
+            let Some((_, StoredEntry::Book(book))) =
+                state.entries.iter().find(|(eid, _)| eid == &req.id)
+            else {
+                return Err("That book is gone; refresh and look again.".to_string());
+            };
+            let idx = req
+                .copy_id
+                .strip_prefix('c')
+                .and_then(|s| s.parse::<usize>().ok())
+                .ok_or_else(|| "That copy is gone; refresh and look again.".to_string())?;
+            let Some(copy) = book.copies.get(idx) else {
+                return Err("That copy is gone; refresh and look again.".to_string());
+            };
+            (book.clone(), copy.place, copy.path.clone())
+        };
+
+        let progress = |text: &str| {
+            if let Ok(json) = serde_json::to_string(&RemoveProgressDto {
+                text: shorten(text, 120),
+            }) {
+                job.progress(json);
+            }
+        };
+        match books::remove(&self.library, &book, place, &path, &progress) {
+            Ok(msg) => serde_json::to_string(&CopyReply {
+                summary: shorten(&format!("{msg}."), 200),
+            })
+            .map_err(|e| e.to_string()),
+            Err(err) => Err(shorten(&format!("{err:#}"), 200)),
+        }
+    }
 }
 
-/// Builds the punk-lang crossload catalog app wired to `library` and `clock`.
+/// Builds the punk-lang crossload app wired to `library` and `clock`.
 pub fn init(library: Library, clock: impl Clock) -> punk_tui::App {
     crossload_ui::init(clock).with_commands(CatalogHost::new(library))
 }
@@ -173,6 +599,35 @@ pub fn init(library: Library, clock: impl Clock) -> punk_tui::App {
 struct PageRequest {
     generation: u64,
     from: usize,
+}
+
+#[derive(Debug, Deserialize)]
+struct PlanRequest {
+    generation: u64,
+    ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CopyRequest {
+    generation: u64,
+    ids: Vec<String>,
+    target: String,
+    confirm_poor: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct CopiesRequest {
+    generation: u64,
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoveRequest {
+    generation: u64,
+    id: String,
+    copy_id: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -240,6 +695,214 @@ struct HistoryReply {
     entries: Vec<HistoryDto>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DestinationDto {
+    key: &'static str,
+    place: &'static str,
+    label: String,
+    status: &'static str,
+    hint: String,
+    reason: String,
+    room_label: String,
+    room_short: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct PlanReply {
+    generation: u64,
+    ids: Vec<String>,
+    title: String,
+    header: String,
+    destinations: Vec<DestinationDto>,
+}
+
+#[derive(Debug, Serialize)]
+struct CopyProgressDto {
+    done: usize,
+    total: usize,
+    text: String,
+}
+
+#[derive(Debug, Serialize)]
+struct RemoveProgressDto {
+    text: String,
+}
+
+#[derive(Debug, Serialize)]
+struct CopyReply {
+    summary: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CopyInfoDto {
+    copy_id: String,
+    place: String,
+    size_label: String,
+    state: &'static str,
+    path_label: String,
+    can_delete: bool,
+    block_short: String,
+    block_reason: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CopiesReply {
+    generation: u64,
+    book_id: String,
+    title: String,
+    copies: Vec<CopyInfoDto>,
+}
+
+enum DestState {
+    Ready(&'static str),
+    Ask(&'static str, String),
+    Blocked(&'static str, String),
+}
+
+enum RemovalState {
+    Ready,
+    Blocked(&'static str, String),
+}
+
+fn parse_place(s: &str) -> Result<Place, String> {
+    match s {
+        "local" => Ok(Place::Local),
+        "kobo" => Ok(Place::Kobo),
+        "crossPoint" => Ok(Place::CrossPoint),
+        other => Err(shorten(&format!("Unknown destination: {other}"), 80)),
+    }
+}
+
+fn entry_title(entry: &StoredEntry) -> String {
+    match entry {
+        StoredEntry::Book(book) => book.title.clone(),
+        StoredEntry::Acsm(path) => path.rsplit('/').next().unwrap_or(path).to_string(),
+    }
+}
+
+fn emit_copy_progress(on_progress: &impl Fn(String), done: usize, total: usize, text: &str) {
+    if let Ok(json) = serde_json::to_string(&CopyProgressDto {
+        done,
+        total,
+        text: shorten(text, 120),
+    }) {
+        on_progress(json);
+    }
+}
+
+fn destination_status(snapshot: &Snapshot, entry: &StoredEntry, target: Place) -> DestState {
+    let not_connected = snapshot
+        .status
+        .iter()
+        .any(|(p, s)| *p == target && s == "Not connected");
+    if not_connected {
+        return DestState::Blocked(
+            "not connected",
+            format!("{} is not connected.", target.label()),
+        );
+    }
+    if target != Place::Local && !snapshot.ready(target) {
+        return DestState::Blocked(
+            "unavailable",
+            format!("{} is unavailable or still being checked.", target.label()),
+        );
+    }
+    match entry {
+        StoredEntry::Acsm(_) if target != Place::Local => DestState::Blocked(
+            "local first",
+            "Import the ACSM locally first, then refresh to copy its EPUB.".to_string(),
+        ),
+        StoredEntry::Acsm(_) => DestState::Ready("fulfil ACSM"),
+        StoredEntry::Book(book) => {
+            if book.has(target) {
+                return DestState::Blocked(
+                    "already here",
+                    format!("A copy is already in {}.", target.label()),
+                );
+            }
+            if target == Place::CrossPoint
+                && let Some(copy) = book.preferred().filter(|c| !c.format.shown_on_reader())
+            {
+                return match (copy.format, &copy.verdict) {
+                    (Format::Pdf, Some(Verdict::Good)) => DestState::Ready("convert to EPUB, copy"),
+                    (Format::Pdf, Some(verdict @ Verdict::Poor(_))) => DestState::Ask(
+                        "converts poorly",
+                        format!(
+                            "{} can become an EPUB, but {}. The PDF is kept either way.",
+                            book.title,
+                            verdict.because()
+                        ),
+                    ),
+                    (Format::Pdf, Some(verdict)) => DestState::Blocked(
+                        "cannot be converted",
+                        format!("This PDF cannot become an EPUB: {}.", verdict.because()),
+                    ),
+                    (Format::Pdf, None) => DestState::Blocked(
+                        "not read yet",
+                        "This PDF has not been read yet; refresh and try again.".to_string(),
+                    ),
+                    (format, _) => DestState::Blocked(
+                        "reader shows only EPUB",
+                        format!(
+                            "The reader stores a {} but never lists one, and a {} cannot become an EPUB.",
+                            format.label(),
+                            format.label()
+                        ),
+                    ),
+                };
+            }
+            DestState::Ready(if target == Place::CrossPoint {
+                "copy, optimized"
+            } else {
+                "copy"
+            })
+        }
+    }
+}
+
+fn removal_status(library: &Library, book: &Book, copy: &books::Copy) -> RemovalState {
+    if book.copies.len() < 2 {
+        return RemovalState::Blocked(
+            "only copy",
+            format!(
+                "This is the only copy of {}; copy it somewhere else first.",
+                book.title
+            ),
+        );
+    }
+    if copy.locked {
+        return RemovalState::Blocked(
+            "Kobo library",
+            "The Kobo database lists this book; remove it on the Kobo itself.".to_string(),
+        );
+    }
+    if copy.sha.is_empty() {
+        return RemovalState::Blocked(
+            "unreadable",
+            "This copy could not be read, so it cannot be identified.".to_string(),
+        );
+    }
+    if copy.place == Place::CrossPoint && library.card().is_none() {
+        return RemovalState::Blocked(
+            "needs the card",
+            "Deleting over Wi-Fi is not supported; mount the reader's card.".to_string(),
+        );
+    }
+    if copy.place != Place::CrossPoint {
+        return RemovalState::Blocked(
+            "add only",
+            format!(
+                "Crossload only adds books to {}; delete this copy there yourself.",
+                copy.place.label()
+            ),
+        );
+    }
+    RemovalState::Ready
+}
+
 fn place_statuses(snapshot: &Snapshot) -> PlaceStatusesDto {
     PlaceStatusesDto {
         local: place_info(snapshot, Place::Local),
@@ -299,7 +962,7 @@ fn place_info(snapshot: &Snapshot, place: Place) -> PlaceInfoDto {
     }
 }
 
-fn to_book_dto(index: usize, book: &Book, library: &Library) -> BookDto {
+fn to_book_dto(id: &str, book: &Book, library: &Library) -> BookDto {
     let preferred = book.preferred();
     let finite_index = book.series_index.filter(|idx| idx.is_finite());
     let series_base = book.series.as_deref().map(|name| shorten(name, 60));
@@ -324,9 +987,9 @@ fn to_book_dto(index: usize, book: &Book, library: &Library) -> BookDto {
         .map(|c| shorten(&format_size(c.size), 24))
         .unwrap_or_default();
     BookDto {
-        id: format!("b{index}"),
+        id: id.to_string(),
         title: shorten(&book.title, 80),
-        author: shorten(&book.author, 60),
+        author: shorten(&book.author, 48),
         series,
         series_key,
         kind: preferred
@@ -348,6 +1011,27 @@ fn to_book_dto(index: usize, book: &Book, library: &Library) -> BookDto {
     }
 }
 
+fn to_acsm_dto(id: &str, path: &str, library: &Library) -> BookDto {
+    let basename = path.rsplit('/').next().unwrap_or(path);
+    BookDto {
+        id: id.to_string(),
+        title: shorten(basename, 80),
+        author: String::new(),
+        series: String::new(),
+        series_key: "1".to_string(),
+        kind: "ACSM".to_string(),
+        detail: "ACSM".to_string(),
+        local: "acsm",
+        kobo: "absent",
+        cross_point: "absent",
+        unreadable: false,
+        optimized: false,
+        preferred_place: "Local".to_string(),
+        preferred_format: "ACSM".to_string(),
+        path_label: display_local_path(library, path),
+    }
+}
+
 fn strip_root(path: &str, root: &str) -> Option<String> {
     let root = root.trim_end_matches('/');
     path.strip_prefix(root)
@@ -355,26 +1039,25 @@ fn strip_root(path: &str, root: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn display_local_path(library: &Library, path: &str) -> String {
+    let rel = library
+        .locate(path)
+        .map(|(_, r)| r.to_string())
+        .ok()
+        .or_else(|| strip_root(path, &library.books.display))
+        .or_else(|| strip_root(path, &library.import.display))
+        .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_owned());
+    tail(&rel, 72)
+}
+
 /// Formats a copy's location relative to its configured root for display only; real filesystem
-/// paths remain host-side keyed by the opaque `bN` book ID.
-fn display_path(library: &Library, copy: Option<&crossload::books::Copy>) -> String {
+/// paths remain host-side keyed by opaque IDs.
+fn display_path(library: &Library, copy: Option<&books::Copy>) -> String {
     let Some(copy) = copy else {
         return String::new();
     };
     let rel = match copy.place {
-        Place::Local => library
-            .locate(&copy.path)
-            .map(|(_, r)| r.to_string())
-            .ok()
-            .or_else(|| strip_root(&copy.path, &library.books.display))
-            .or_else(|| strip_root(&copy.path, &library.import.display))
-            .unwrap_or_else(|| {
-                copy.path
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(&copy.path)
-                    .to_owned()
-            }),
+        Place::Local => return display_local_path(library, &copy.path),
         Place::Kobo => library
             .kobo
             .as_ref()
@@ -460,5 +1143,158 @@ fn format_size(bytes: u64) -> String {
         format!("{bytes} B")
     } else {
         format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ambit_caps_dir::RelPath;
+    use ambit_caps_sim::SimDir;
+    use ambit_tui_sim::SimClock;
+    use crossload::books::{Folder, Settings};
+    use crossload::history::Record;
+    use crossload::inventory::{Card, Destination};
+    use crossload::kobo;
+    use crossload_adobe::SimAdept;
+    use crossload_kobo::SimKobo;
+    use std::io::{Cursor, Write};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::UNIX_EPOCH;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    fn test_epub(title: &str, author: &str) -> Vec<u8> {
+        let mut zip = ZipWriter::new(Cursor::new(vec![]));
+        let opf = format!(
+            "<package xmlns:dc='http://purl.org/dc/elements/1.1/'>\
+             <metadata><dc:title>{title}</dc:title><dc:creator>{author}</dc:creator></metadata>\
+             <manifest><item id='c' href='chapter.xhtml' media-type='application/xhtml+xml'/></manifest>\
+             <spine><itemref idref='c'/></spine></package>"
+        );
+        for (name, value) in [
+            ("mimetype", "application/epub+zip".to_owned()),
+            (
+                "META-INF/container.xml",
+                "<container><rootfiles><rootfile full-path='book.opf'/></rootfiles></container>"
+                    .to_owned(),
+            ),
+            ("book.opf", opf),
+            (
+                "chapter.xhtml",
+                format!("<html><head/><body><p>{title}</p></body></html>"),
+            ),
+        ] {
+            let options =
+                SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            zip.start_file(name, options).unwrap();
+            zip.write_all(value.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn multi_book_copy_cancellation_stops_between_books() {
+        let books_dir = SimDir::new();
+        let import_dir = SimDir::new();
+        let card_dir = SimDir::new();
+        let kobo_dir = SimDir::new();
+        let state_dir = SimDir::new();
+        for (title, author) in [("A", "One"), ("B", "Two"), ("C", "Three")] {
+            books_dir.file(&format!("{title}.epub"), test_epub(title, author));
+        }
+        let clock = SimClock::at(UNIX_EPOCH);
+        let library = Library {
+            settings: Settings {
+                organized: true,
+                ..Settings::default()
+            },
+            books: Folder {
+                dir: Arc::new(books_dir),
+                display: "/books".to_string(),
+            },
+            import: Folder {
+                dir: Arc::new(import_dir),
+                display: "/import".to_string(),
+            },
+            kobo: Some(kobo::Device {
+                dir: Arc::new(kobo_dir),
+                db: Arc::new(SimKobo::new()),
+                display: "/kobo".to_string(),
+            }),
+            reader: Some(Destination::Card(Card {
+                dir: Arc::new(card_dir.clone()),
+                display: "/card".to_string(),
+            })),
+            adept: Arc::new(SimAdept::new()),
+            cache: None,
+            history: Some(Record {
+                dir: Arc::new(state_dir),
+                file: RelPath::parse(history::FILE).unwrap(),
+            }),
+            clock: Arc::new(clock),
+            unavailable: vec![],
+        };
+
+        let host = CatalogHost::new(library);
+        let cancel = Cancel::default();
+        let refresh: serde_json::Value =
+            serde_json::from_str(&host.catalog_refresh("{}", &cancel).unwrap()).unwrap();
+        let generation = refresh["generation"].as_u64().unwrap();
+        let page: serde_json::Value = serde_json::from_str(
+            &host
+                .catalog_page(
+                    &serde_json::json!({ "generation": generation, "from": 0 }).to_string(),
+                    &cancel,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        let mut ids: Vec<(String, String)> = page["books"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| {
+                (
+                    b["title"].as_str().unwrap().to_string(),
+                    b["id"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        ids.sort_by(|a, b| a.0.cmp(&b.0));
+        let ordered_ids: Vec<String> = ids.into_iter().map(|(_, id)| id).collect();
+
+        let stop = AtomicBool::new(false);
+        let req = serde_json::json!({
+            "generation": generation,
+            "ids": ordered_ids,
+            "target": "crossPoint",
+            "confirmPoor": false,
+        })
+        .to_string();
+        let reply: serde_json::Value = serde_json::from_str(
+            &host
+                .run_copy(
+                    &req,
+                    || stop.load(Ordering::Relaxed),
+                    |progress_json| {
+                        let p: serde_json::Value = serde_json::from_str(&progress_json).unwrap();
+                        if p["text"].as_str().is_some_and(|t| t.contains("A…")) {
+                            stop.store(true, Ordering::Relaxed);
+                        }
+                    },
+                )
+                .unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            reply["summary"].as_str(),
+            Some("Copied 1 of 3 books to CrossPoint. Stopped on request.")
+        );
+        assert!(card_dir.read("One/A.epub").is_some());
+        assert!(card_dir.read("Two/B.epub").is_none());
+        assert!(card_dir.read("Three/C.epub").is_none());
     }
 }

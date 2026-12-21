@@ -14,6 +14,10 @@ kv = false
 files = "none"
 
 [tui.commands]
-"catalog.refresh" = {}
+"catalog.refresh" = { serial = true }
 "catalog.page" = {}
 "history.read" = {}
+"books.plan" = {}
+"books.copy" = { progress = true, serial = true }
+"books.copies" = {}
+"books.remove" = { progress = true, serial = true }

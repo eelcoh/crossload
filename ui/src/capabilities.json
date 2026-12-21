@@ -2,12 +2,16 @@
   "platform": "tui",
   "capabilities": {
     "clock": true,
-    "tui.commands": ["catalog.refresh", "catalog.page", "history.read"]
+    "tui.commands": ["catalog.refresh", "catalog.page", "history.read", "books.plan", "books.copy", "books.copies", "books.remove"]
   },
   "uses": [
-    { "capability": "command catalog.refresh", "code": "Command.define", "file": "Main.punk", "line": 187 },
-    { "capability": "command catalog.page", "code": "Command.define", "file": "Main.punk", "line": 195 },
-    { "capability": "command history.read", "code": "Command.define", "file": "Main.punk", "line": 210 },
-    { "capability": "clock", "code": "Clock.every", "file": "Main.punk", "line": 368 }
+    { "capability": "command catalog.refresh", "code": "Command.define", "file": "Main.punk", "line": 289 },
+    { "capability": "command catalog.page", "code": "Command.define", "file": "Main.punk", "line": 297 },
+    { "capability": "command history.read", "code": "Command.define", "file": "Main.punk", "line": 312 },
+    { "capability": "command books.plan", "code": "Command.define", "file": "Main.punk", "line": 320 },
+    { "capability": "job books.copy", "code": "Command.job", "file": "Main.punk", "line": 335 },
+    { "capability": "command books.copies", "code": "Command.define", "file": "Main.punk", "line": 353 },
+    { "capability": "job books.remove", "code": "Command.job", "file": "Main.punk", "line": 368 },
+    { "capability": "clock", "code": "Clock.every", "file": "Main.punk", "line": 651 }
   ]
 }

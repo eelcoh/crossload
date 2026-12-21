@@ -1,6 +1,6 @@
 [package]
 name = "crossload-punk-host"
-description = "Standalone host adapter and sim tests for crossload's punk-lang read-only catalog TUI (PR 1)."
+description = "Standalone host adapter and sim tests for crossload's punk-lang TUI (catalog, copy, ACSM, and card delete)."
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -25,4 +25,5 @@ ambit-tui = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb2
 ambit-tui-sim = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }
 crossload-adobe = { path = "../../caps/adobe" }
 crossload-kobo = { path = "../../caps/kobo" }
+lopdf = { version = "0.45", default-features = false }
 zip = { version = "2", default-features = false, features = ["deflate"] }
