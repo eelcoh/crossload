@@ -1,0 +1,13 @@
+{
+  "platform": "tui",
+  "capabilities": {
+    "clock": true,
+    "tui.commands": ["catalog.refresh", "catalog.page", "history.read"]
+  },
+  "uses": [
+    { "capability": "command catalog.refresh", "code": "Command.define", "file": "Main.punk", "line": 187 },
+    { "capability": "command catalog.page", "code": "Command.define", "file": "Main.punk", "line": 195 },
+    { "capability": "command history.read", "code": "Command.define", "file": "Main.punk", "line": 210 },
+    { "capability": "clock", "code": "Clock.every", "file": "Main.punk", "line": 368 }
+  ]
+}
