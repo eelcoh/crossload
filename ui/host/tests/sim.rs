@@ -483,9 +483,10 @@ fn copies_single_book_to_card_verifies_and_records_history() {
     sim.key(KeyCode::Enter).key('3');
     let screen = sim.screen();
     assert!(
-        screen.contains("Copied to /card/Frank Herbert/Dune.epub (verified)"),
+        screen.contains("Copied to card/Frank Herbert/Dune.epub (verified)"),
         "{screen}"
     );
+    assert!(!screen.contains("/card/"), "{screen}");
     assert!(screen.contains("CrossPoint 1"), "{screen}");
     assert!(fx.card.read("Frank Herbert/Dune.epub").is_some());
 
