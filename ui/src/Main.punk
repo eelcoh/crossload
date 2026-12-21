@@ -70,7 +70,7 @@ type alias Book =
     , optimized : Bool
     , preferredPlace : Str
     , preferredFormat : Str
-    , preferredPath : Str
+    , pathLabel : Str
     }
 
 
@@ -310,14 +310,14 @@ bookDecoder =
                         , optimized = opt
                         , preferredPlace = pp
                         , preferredFormat = pf
-                        , preferredPath = ppath
+                        , pathLabel = ppath
                         }
                     )
                     (D.field "unreadable" D.bool)
                     (D.field "optimized" D.bool)
                     (D.field "preferredPlace" D.string)
                     (D.field "preferredFormat" D.string)
-                    (D.field "preferredPath" D.string)
+                    (D.field "pathLabel" D.string)
             )
 
 
@@ -1330,7 +1330,7 @@ detailView model visible =
                     ]
                     , Element.row [Element.spacing 8]
                         [ Element.el [Font.bold] (Element.text "Path    ")
-                        , Element.text bk.preferredPath
+                        , Element.text bk.pathLabel
                         ]
                     ]
                     ++ seriesRow

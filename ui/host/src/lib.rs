@@ -82,7 +82,7 @@ impl Commands for CatalogHost {
             .books
             .iter()
             .enumerate()
-            .map(|(i, book)| to_book_dto(i, book))
+            .map(|(i, book)| to_book_dto(i, book, &self.library))
             .collect();
         let total = books.len();
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -144,9 +144,9 @@ impl Commands for CatalogHost {
         let mut entries = Vec::new();
         for item in raw.into_iter().rev() {
             entries.push(HistoryDto {
-                stamp: history::stamp(item.at),
+                stamp: shorten(&history::stamp(item.at), 24),
                 title: shorten(&item.title, 40),
-                to: item.to.label().to_string(),
+                to: shorten(item.to.label(), 24),
                 ok: item.ok,
                 detail: shorten(&item.detail, 40),
             });
@@ -208,7 +208,7 @@ struct BookDto {
     optimized: bool,
     preferred_place: String,
     preferred_format: String,
-    preferred_path: String,
+    path_label: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -299,20 +299,30 @@ fn place_info(snapshot: &Snapshot, place: Place) -> PlaceInfoDto {
     }
 }
 
-fn to_book_dto(index: usize, book: &Book) -> BookDto {
+fn to_book_dto(index: usize, book: &Book, library: &Library) -> BookDto {
     let preferred = book.preferred();
-    let series = match (&book.series, book.series_index) {
-        (Some(name), Some(idx)) if idx.fract() == 0.0 => format!("{} #{}", clean(name), idx as i64),
-        (Some(name), Some(idx)) => format!("{} #{idx}", clean(name)),
-        (Some(name), None) => clean(name),
+    let finite_index = book.series_index.filter(|idx| idx.is_finite());
+    let series_base = book.series.as_deref().map(|name| shorten(name, 60));
+    let series = match (&series_base, finite_index) {
+        (Some(name), Some(idx)) if idx.fract() == 0.0 => {
+            shorten(&format!("{name} #{}", idx as i64), 72)
+        }
+        (Some(name), Some(idx)) => shorten(&format!("{name} #{idx}"), 72),
+        (Some(name), None) => shorten(name, 72),
         (None, _) => String::new(),
     };
-    let series_key = match (&book.series, book.series_index) {
-        (Some(name), idx) => format!("0{}\u{1}{:09.3}", name.to_lowercase(), idx.unwrap_or(0.0)),
+    let series_key = match (&series_base, finite_index) {
+        (Some(name), idx) => format!(
+            "0{}\u{1}{:09.3}",
+            shorten(&name.to_lowercase(), 60),
+            idx.unwrap_or(0.0).clamp(-999_999.0, 999_999.0)
+        ),
         (None, _) => "1".to_string(),
     };
     let unreadable = !book.copies.is_empty() && book.copies.iter().all(|c| c.sha.is_empty());
-    let detail = preferred.map(|c| format_size(c.size)).unwrap_or_default();
+    let detail = preferred
+        .map(|c| shorten(&format_size(c.size), 24))
+        .unwrap_or_default();
     BookDto {
         id: format!("b{index}"),
         title: shorten(&book.title, 80),
@@ -320,7 +330,7 @@ fn to_book_dto(index: usize, book: &Book) -> BookDto {
         series,
         series_key,
         kind: preferred
-            .map(|c| c.format.label().to_string())
+            .map(|c| shorten(c.format.label(), 16))
             .unwrap_or_default(),
         detail,
         local: copy_state(book, Place::Local),
@@ -329,13 +339,53 @@ fn to_book_dto(index: usize, book: &Book) -> BookDto {
         unreadable,
         optimized: preferred.is_some_and(|c| c.optimized),
         preferred_place: preferred
-            .map(|c| c.place.label().to_string())
+            .map(|c| shorten(c.place.label(), 24))
             .unwrap_or_else(|| "None".to_string()),
         preferred_format: preferred
-            .map(|c| c.format.label().to_string())
+            .map(|c| shorten(c.format.label(), 16))
             .unwrap_or_else(|| "-".to_string()),
-        preferred_path: preferred.map(|c| tail(&c.path, 72)).unwrap_or_default(),
+        path_label: display_path(library, preferred),
     }
+}
+
+fn strip_root(path: &str, root: &str) -> Option<String> {
+    let root = root.trim_end_matches('/');
+    path.strip_prefix(root)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .map(str::to_owned)
+}
+
+/// Formats a copy's location relative to its configured root for display only; real filesystem
+/// paths remain host-side keyed by the opaque `bN` book ID.
+fn display_path(library: &Library, copy: Option<&crossload::books::Copy>) -> String {
+    let Some(copy) = copy else {
+        return String::new();
+    };
+    let rel = match copy.place {
+        Place::Local => library
+            .locate(&copy.path)
+            .map(|(_, r)| r.to_string())
+            .ok()
+            .or_else(|| strip_root(&copy.path, &library.books.display))
+            .or_else(|| strip_root(&copy.path, &library.import.display))
+            .unwrap_or_else(|| {
+                copy.path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&copy.path)
+                    .to_owned()
+            }),
+        Place::Kobo => library
+            .kobo
+            .as_ref()
+            .and_then(|k| strip_root(&copy.path, &k.display))
+            .unwrap_or_else(|| copy.path.trim_start_matches('/').to_owned()),
+        Place::CrossPoint => library
+            .card()
+            .and_then(|c| strip_root(&copy.path, &c.display))
+            .unwrap_or_else(|| copy.path.trim_start_matches('/').to_owned()),
+    };
+    tail(&rel, 72)
 }
 
 fn copy_state(book: &Book, place: Place) -> &'static str {
@@ -353,38 +403,49 @@ fn clean(s: &str) -> String {
         .collect()
 }
 
-fn shorten(text: &str, limit: usize) -> String {
+fn shorten(text: &str, max_width: usize) -> String {
     let text = clean(text);
-    if text.width() <= limit {
+    let max_bytes = max_width.saturating_mul(4).max(4);
+    if text.width() <= max_width && text.len() <= max_bytes {
         return text;
     }
+    let ellipsis = '…';
+    let width_limit = max_width.saturating_sub(1);
+    let byte_limit = max_bytes.saturating_sub(ellipsis.len_utf8());
     let mut result = String::new();
     let mut w = 0;
     for c in text.chars() {
-        let next = w + c.width().unwrap_or(0);
-        if next > limit.saturating_sub(1) {
+        let next_w = w + c.width().unwrap_or(0);
+        if next_w > width_limit || result.len() + c.len_utf8() > byte_limit {
             break;
         }
-        w = next;
+        w = next_w;
         result.push(c);
     }
-    result.push('…');
+    result.push(ellipsis);
     result
 }
 
-fn tail(path: &str, limit: usize) -> String {
+fn tail(path: &str, max_width: usize) -> String {
     let path = clean(path);
-    if path.width() <= limit {
+    let max_bytes = max_width.saturating_mul(4).max(4);
+    if path.width() <= max_width && path.len() <= max_bytes {
         return path;
     }
+    let ellipsis = '…';
+    let width_limit = max_width.saturating_sub(1);
+    let byte_limit = max_bytes.saturating_sub(ellipsis.len_utf8());
     let mut kept = String::new();
+    let mut w = 0;
     for c in path.chars().rev() {
-        if kept.width() + c.width().unwrap_or(0) > limit.saturating_sub(1) {
+        let next_w = w + c.width().unwrap_or(0);
+        if next_w > width_limit || kept.len() + c.len_utf8() > byte_limit {
             break;
         }
+        w = next_w;
         kept.push(c);
     }
-    format!("…{}", kept.chars().rev().collect::<String>())
+    format!("{ellipsis}{}", kept.chars().rev().collect::<String>())
 }
 
 fn format_size(bytes: u64) -> String {

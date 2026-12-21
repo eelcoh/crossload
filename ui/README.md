@@ -19,15 +19,15 @@ Incremental port of Crossload's terminal interface to
 
 ## Building and testing locally
 
-Requires a sibling checkout of `eelcoh/punk` (`main` at `e470c0a` or newer, built with `zig build`):
+CI builds and tests `ui/host/` in `.github/workflows/punk-ui.yml` against the pinned `eelcoh/punk` commit `e470c0a6812dee513b48d124274eb3b672a7b481` (until `v0.1.10` with `Element.table` and overlays is released). Locally, check out `eelcoh/punk` at that commit next to `crossload` and build it with `zig build`:
 
 ```sh
 export PUNK="$PWD/../punk/zig-out/bin/punk"
 export PUNK_VERSION_PIN="$("$PUNK" --version | head -n 1)"
 
-"$PUNK" fmt ui/src/Main.punk
-"$PUNK" check --json ui/src/Main.punk
-cargo test --manifest-path ui/host/Cargo.toml
+"$PUNK" fmt --check ui/src/Main.punk
+"$PUNK" check --json ui/src/Main.punk | jq -e '.errors == 0 and .warnings == 0'
+cargo test --locked --manifest-path ui/host/Cargo.toml
 ```
 
 Once `punk-lang` `v0.1.10` is released and `punk-tui` is pinned/vendored, `ui/host` folds behind an optional `punk-ui` feature flag in `run-crossload` while porting the remaining dialogs (copy destinations + convert confirm, copies list + delete confirm, settings + restart, and metadata edit).

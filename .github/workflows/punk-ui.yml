@@ -1,0 +1,97 @@
+name: punk-ui
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Pinned eelcoh/punk commit until v0.1.10 (Element.table + overlays) is released.
+  PUNK_REV: e470c0a6812dee513b48d124274eb3b672a7b481
+
+jobs:
+  punk-ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: crossload
+
+      - uses: actions/checkout@v4
+        with:
+          repository: eelcoh/punk
+          ref: ${{ env.PUNK_REV }}
+          path: punk
+
+      - name: Resolve Zig version from punk/build.zig.zon
+        id: zig-version
+        shell: sh
+        run: |
+          version=$(sed -n 's/.*minimum_zig_version = "\(.*\)".*/\1/p' punk/build.zig.zon)
+          if [ -z "$version" ]; then
+            echo "could not determine Zig version from punk/build.zig.zon" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install Zig
+        uses: xyzzylabs/setup-zig@09d85d9dbb73308882e7a26e61a8f706eed40df1
+        with:
+          version: ${{ steps.zig-version.outputs.version }}
+          use-cache: false
+
+      - name: Pin Zig to a deterministic path
+        shell: sh
+        env:
+          ZIG_VERSION: ${{ steps.zig-version.outputs.version }}
+        run: |
+          src_dir=$(dirname "$(command -v zig)")
+          dst_dir="$RUNNER_TEMP/zig-$ZIG_VERSION"
+          if [ "$src_dir" != "$dst_dir" ]; then
+            rm -rf "$dst_dir"
+            mv "$src_dir" "$dst_dir"
+          fi
+          echo "$dst_dir" >> "$GITHUB_PATH"
+
+      - name: Cache punk Zig build
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            punk/.zig-cache
+            ~/.cache/zig
+            punk/zig-out
+          key: punk-zig-${{ runner.os }}-${{ runner.arch }}-${{ steps.zig-version.outputs.version }}-${{ env.PUNK_REV }}
+
+      - name: Build punk compiler
+        working-directory: punk
+        run: |
+          if [ -x zig-out/bin/punk ] && [ -x zig-out/libexec/punk ]; then
+            echo "punk compiler restored from cache."
+          else
+            zig build -Dcpu=baseline
+          fi
+
+      - name: Install pinned Rust toolchain
+        working-directory: crossload
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crossload/ui/host
+
+      - name: Check punk UI and run ui/host sim tests
+        working-directory: crossload
+        run: |
+          export PUNK="$PWD/../punk/zig-out/bin/punk"
+          export PUNK_VERSION_PIN="$("$PUNK" --version | head -n 1)"
+          "$PUNK" fmt --check ui/src/Main.punk
+          "$PUNK" check --json ui/src/Main.punk | jq -e '.errors == 0 and .warnings == 0'
+          cargo fmt --manifest-path ui/host/Cargo.toml -- --check
+          cargo clippy --locked --all-targets --manifest-path ui/host/Cargo.toml -- -D warnings
+          cargo test --locked --manifest-path ui/host/Cargo.toml

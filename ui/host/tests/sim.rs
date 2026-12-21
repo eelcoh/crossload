@@ -17,16 +17,23 @@ use crossload::kobo;
 use crossload_adobe::SimAdept;
 use crossload_kobo::SimKobo;
 use crossload_punk_host::{CatalogHost, init};
-use crossload_ui::WithCommands;
+use crossload_ui::{Commands, WithCommands};
 use punk_tui::{App, Cancel};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-fn epub(title: &str, author: &str) -> Vec<u8> {
+fn epub_with_series(title: &str, author: &str, series: Option<(&str, &str)>) -> Vec<u8> {
     let mut zip = ZipWriter::new(Cursor::new(vec![]));
+    let series_meta = match series {
+        Some((name, index)) => format!(
+            "<meta name='calibre:series' content='{name}'/>\
+             <meta name='calibre:series_index' content='{index}'/>"
+        ),
+        None => String::new(),
+    };
     let opf = format!(
         "<package xmlns:dc='http://purl.org/dc/elements/1.1/'>\
-         <metadata><dc:title>{title}</dc:title><dc:creator>{author}</dc:creator></metadata>\
+         <metadata><dc:title>{title}</dc:title><dc:creator>{author}</dc:creator>{series_meta}</metadata>\
          <manifest><item id='c' href='chapter.xhtml' media-type='application/xhtml+xml'/></manifest>\
          <spine><itemref idref='c'/></spine></package>"
     );
@@ -48,6 +55,10 @@ fn epub(title: &str, author: &str) -> Vec<u8> {
         zip.write_all(value.as_bytes()).unwrap();
     }
     zip.finish().unwrap().into_inner()
+}
+
+fn epub(title: &str, author: &str) -> Vec<u8> {
+    epub_with_series(title, author, None)
 }
 
 struct Fixture {
@@ -152,6 +163,8 @@ fn scans_all_places_and_shows_pills_table_and_details() {
     assert!(screen.contains("L K C"), "{screen}");
     assert!(screen.contains("Library ready."), "{screen}");
     assert!(screen.contains("Frank Herbert"), "{screen}");
+    assert!(screen.contains("dune.epub"), "{screen}");
+    assert!(!screen.contains("/books/"), "{screen}");
     // PR 1 is strictly read-only: import folder remains empty.
     assert!(fx.import.read("Dune.epub").is_none());
 }
@@ -334,4 +347,59 @@ fn app_gives_back_what_it_allocates() {
         after <= warm + 64 * 1024,
         "live bytes grew too much: warm={warm}, after={after}"
     );
+}
+
+#[test]
+fn huge_series_and_path_stay_bounded_without_leaking_raw_paths() {
+    let fx = Fixture::new();
+    // Over 100 KiB series name mixing ASCII and combining acute accents.
+    let huge_series = "e\u{0301}".repeat(35_000);
+    assert!(huge_series.len() > 100 * 1024);
+    fx.books.file(
+        "sub/huge.epub",
+        epub_with_series("Long Series Book", "Author", Some((&huge_series, "2"))),
+    );
+
+    let host = CatalogHost::new(fx.library());
+    let cancel = Cancel::default();
+    let refresh_json = host.catalog_refresh("{}", &cancel).expect("refresh ok");
+    let refresh: serde_json::Value = serde_json::from_str(&refresh_json).unwrap();
+    let generation = refresh["generation"].as_u64().unwrap();
+    assert_eq!(refresh["total"].as_u64(), Some(1));
+
+    let page_req = serde_json::json!({ "generation": generation, "from": 0 }).to_string();
+    let page_json = host.catalog_page(&page_req, &cancel).expect("page ok");
+    assert!(
+        page_json.len() < 16 * 1024,
+        "reply must stay far below 64 KiB cap, got {} bytes",
+        page_json.len()
+    );
+    assert!(
+        !page_json.contains("/books"),
+        "raw root path must not cross command boundary: {page_json}"
+    );
+    let page: serde_json::Value = serde_json::from_str(&page_json).unwrap();
+    let book = &page["books"][0];
+    assert_eq!(book["pathLabel"].as_str(), Some("sub/huge.epub"));
+    assert!(book.get("preferredPath").is_none());
+    let series = book["series"].as_str().unwrap();
+    let series_key = book["seriesKey"].as_str().unwrap();
+    assert!(
+        series.len() <= 300,
+        "series exceeded byte bound: {} bytes",
+        series.len()
+    );
+    assert!(
+        series_key.len() <= 300,
+        "seriesKey exceeded byte bound: {} bytes",
+        series_key.len()
+    );
+
+    // The full Sim UI loads the book cleanly with no BadReply error.
+    let sim = fx.start(90, 24);
+    let screen = sim.screen();
+    assert!(screen.contains("Library ready."), "{screen}");
+    assert!(screen.contains("Long Series Book"), "{screen}");
+    assert!(screen.contains("sub/huge.epub"), "{screen}");
+    assert!(!screen.contains("/books/"), "{screen}");
 }
