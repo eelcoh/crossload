@@ -23,3 +23,7 @@ files = "none"
 "books.remove" = { progress = true, serial = true }
 "books.edit.open" = {}
 "books.edit.save" = { serial = true }
+"settings.open" = {}
+"settings.detect" = {}
+"settings.test" = { serial = true }
+"settings.save" = { serial = true }

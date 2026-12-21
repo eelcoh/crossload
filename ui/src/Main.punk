@@ -10,11 +10,13 @@ import Catalog
 import Commands
 import Edit
 import Overlays
+import Settings
 import View
 
 
-{-| Crossload's catalog, copy, ACSM fulfilment, card-delete, and metadata edit
-terminal interface, ported to punk-lang (`platform "tui"`, ADR 0027 & ADR 0028).
+{-| Crossload's catalog, copy, ACSM fulfilment, card-delete, metadata edit,
+and settings/first-run setup terminal interface, ported to punk-lang
+(`platform "tui"`, ADR 0027 & ADR 0028).
 
 Module layout (acyclic DAG):
 
@@ -26,6 +28,8 @@ Module layout (acyclic DAG):
 - `Overlays.punk` — copy, copies/delete, help, filter, and history overlays.
 - `Edit.punk` — metadata edit dialog state, field helpers, key routing, and view
   (`Edit.Form` stays flat on `Model` due to `eelcoh/punk#338`).
+- `Settings.punk` — settings and first-run setup dialog (`Settings.Form` stays
+  flat on `Model` due to `eelcoh/punk#338`).
 -}
 
 main =
@@ -45,6 +49,7 @@ type BusyState
     | Copying { done : Int, total : Int }
     | Removing
     | Editing
+    | Configuring
 
 
 type Overlay
@@ -55,6 +60,7 @@ type Overlay
     | CopyOverlay Overlays.CopyDialogState
     | CopiesOverlay Overlays.CopiesDialogState
     | EditOverlay Edit.DialogState
+    | SettingsOverlay Settings.DialogState
 
 
 type alias Model =
@@ -74,6 +80,8 @@ type alias Model =
     , marked : List Str
     , overlay : Overlay
     , edit : Edit.Form
+    , settings : Settings.Form
+    , skippedSetup : Bool
     , tick : Int
     , status : Str
     }
@@ -97,6 +105,8 @@ init =
         , marked = []
         , overlay = NoOverlay
         , edit = Edit.emptyForm
+        , settings = Settings.emptyForm
+        , skippedSetup = False
         , tick = 0
         , status = "Discovering books…"
         }
@@ -117,9 +127,20 @@ type Msg
     | GotRemove (Command.Update Commands.RemoveProgress Commands.CopyOutcome)
     | GotEditDraft (Result Commands.EditDraft Command.Error)
     | GotEditSaved (Result Commands.CopyOutcome Command.Error)
+    | GotSettingsDraft (Result Commands.SettingsDraft Command.Error)
+    | GotDetectedDevices (Result Commands.DetectedDevices Command.Error)
+    | GotReaderTest (Result Commands.SettingsMessage Command.Error)
+    | GotSettingsSaved (Result Commands.SettingsMessage Command.Error)
     | EditChanged Int Str
     | FocusEditField Int
     | SaveEdit
+    | SettingsChanged Int Str
+    | FocusSettingsField Int
+    | DetectKobos
+    | PickDetectedDevice Int
+    | CancelDevicePicker
+    | TestReader
+    | SaveSettings
     | Searched Str
     | LeftSearch
     | Tick Int
@@ -232,7 +253,36 @@ update msg model =
                     , status = "Loading ${String.fromInt rep.total} entries…"
                 }
 
-            if rep.total == 0 then
+            if rep.firstRun
+                && not model.skippedSetup
+                && model.overlay == NoOverlay
+            then
+                if rep.total == 0 then
+                    ( { next
+                        | reading = Ready
+                        , pendingOutcome = Nothing
+                        , overlay = SettingsOverlay Settings.SettingsLoading
+                        , status = "Setup is open. Choose your folders, or press Esc to browse without saving."
+                        }
+                    , Command.run Commands.settingsOpenCmd () GotSettingsDraft
+                    )
+
+                else
+                    ( { next | overlay = SettingsOverlay Settings.SettingsLoading }
+                    , Cmd.batch
+                        [ Command.run
+                            Commands.settingsOpenCmd
+                            ()
+                            GotSettingsDraft
+                        , Command.run Commands.pageCmd
+                            { generation = rep.generation
+                            , from = 0
+                            }
+                            GotPage
+                        ]
+                    )
+
+            else if rep.total == 0 then
                 finishLoading next
 
             else
@@ -560,6 +610,202 @@ update msg model =
                 _ ->
                     (model, Cmd.none)
 
+        GotSettingsDraft (Ok draft) ->
+            case model.overlay of
+                SettingsOverlay _ ->
+                    ( { model
+                        | overlay = SettingsOverlay Settings.SettingsOpen
+                        , settings = Settings.fromDraft draft
+                        }
+                    , Cmd.focus "settings-browse"
+                    )
+
+                _ ->
+                    (model, Cmd.none)
+
+        GotSettingsDraft (Err err) ->
+            case model.overlay of
+                SettingsOverlay _ ->
+                    ( { model | overlay = SettingsOverlay (Settings.SettingsFailed (Commands.errorText err)) }
+                    , Cmd.none
+                    )
+
+                _ ->
+                    (model, Cmd.none)
+
+        GotDetectedDevices (Ok rep) ->
+            nextForm =
+                Settings.setDetected rep.devices model.settings
+
+            nextModel =
+                { model | busy = NotBusy, settings = nextForm }
+
+            if nextModel.pendingQuit then
+                (nextModel, Cmd.quit)
+
+            else
+                case model.overlay of
+                    SettingsOverlay Settings.SettingsOpen ->
+                        (nextModel, Cmd.focus "settings-device")
+
+                    _ ->
+                        (nextModel, Cmd.none)
+
+        GotDetectedDevices (Err err) ->
+            why =
+                Commands.errorText err
+
+            nextModel =
+                { model
+                    | busy = NotBusy
+                    , settings = Settings.setMessage why model.settings
+                    , status = "Error: ${why}"
+                }
+
+            if nextModel.pendingQuit then
+                (nextModel, Cmd.quit)
+
+            else
+                (nextModel, Cmd.none)
+
+        GotReaderTest (Ok rep) ->
+            nextModel =
+                { model
+                    | busy = NotBusy
+                    , settings = Settings.setMessage rep.message model.settings
+                    , status = rep.message
+                }
+
+            if nextModel.pendingQuit then
+                (nextModel, Cmd.quit)
+
+            else
+                (nextModel, Cmd.none)
+
+        GotReaderTest (Err err) ->
+            why =
+                Commands.errorText err
+
+            nextModel =
+                { model
+                    | busy = NotBusy
+                    , settings = Settings.setMessage why model.settings
+                    , status = "Error: ${why}"
+                }
+
+            if nextModel.pendingQuit then
+                (nextModel, Cmd.quit)
+
+            else
+                (nextModel, Cmd.none)
+
+        GotSettingsSaved (Ok rep) ->
+            ( { model
+                | busy = NotBusy
+                , overlay = NoOverlay
+                , settings = Settings.setMessage rep.message model.settings
+                , status = rep.message
+                }
+            , Cmd.quit
+            )
+
+        GotSettingsSaved (Err err) ->
+            why =
+                Commands.errorText err
+
+            nextModel =
+                { model
+                    | busy = NotBusy
+                    , settings = Settings.setMessage why model.settings
+                    , status = "Error: ${why}"
+                }
+
+            if nextModel.pendingQuit then
+                (nextModel, Cmd.quit)
+
+            else
+                (nextModel, Cmd.none)
+
+        SettingsChanged idx val ->
+            case model.overlay of
+                SettingsOverlay Settings.SettingsOpen ->
+                    if model.settings.working then
+                        (model, Cmd.none)
+
+                    else
+                        ( { model | settings = Settings.setField idx val model.settings }
+                        , Cmd.none
+                        )
+
+                _ ->
+                    (model, Cmd.none)
+
+        FocusSettingsField idx ->
+            case model.overlay of
+                SettingsOverlay Settings.SettingsOpen ->
+                    (model, Cmd.focus (Settings.fieldId idx))
+
+                _ ->
+                    (model, Cmd.none)
+
+        DetectKobos ->
+            case model.overlay of
+                SettingsOverlay Settings.SettingsOpen ->
+                    if model.settings.working then
+                        (model, Cmd.none)
+
+                    else
+                        ( { model
+                            | busy = Configuring
+                            , settings =
+                                Settings.setWorking True "Looking for mounted Kobos…" model.settings
+                            }
+                        , Command.run
+                            Commands.settingsDetectCmd
+                            ()
+                            GotDetectedDevices
+                        )
+
+                _ ->
+                    (model, Cmd.none)
+
+        PickDetectedDevice idx ->
+            case model.overlay of
+                SettingsOverlay Settings.SettingsOpen ->
+                    pickDetectedDevice idx model
+
+                _ ->
+                    (model, Cmd.none)
+
+        CancelDevicePicker ->
+            case model.overlay of
+                SettingsOverlay Settings.SettingsOpen ->
+                    form =
+                        model.settings
+
+                    ( { model | settings = { form | deviceSelected = Nothing } }
+                    , Cmd.focus "settings-device"
+                    )
+
+                _ ->
+                    (model, Cmd.none)
+
+        TestReader ->
+            case model.overlay of
+                SettingsOverlay Settings.SettingsOpen ->
+                    testReaderConnection model
+
+                _ ->
+                    (model, Cmd.none)
+
+        SaveSettings ->
+            case model.overlay of
+                SettingsOverlay Settings.SettingsOpen ->
+                    saveSettingsForm model
+
+                _ ->
+                    (model, Cmd.none)
+
         Searched q ->
             ({ model | query = q, selected = 0 }, Cmd.none)
 
@@ -582,19 +828,110 @@ update msg model =
             )
 
         CloseOverlay ->
-            case model.overlay of
-                EditOverlay Edit.EditOpen ->
-                    if model.edit.saving then
-                        (model, Cmd.none)
-
-                    else
-                        ({ model | overlay = NoOverlay }, Cmd.blur)
-
-                _ ->
-                    ({ model | overlay = NoOverlay }, Cmd.blur)
+            closeActiveOverlay model
 
         Pressed key ->
             onKey key model
+
+
+closeActiveOverlay : Model -> (Model, Cmd Msg)
+closeActiveOverlay model =
+    case model.overlay of
+        EditOverlay Edit.EditOpen ->
+            if model.edit.saving then
+                (model, Cmd.none)
+
+            else
+                ({ model | overlay = NoOverlay }, Cmd.blur)
+
+        SettingsOverlay Settings.SettingsOpen ->
+            if model.settings.working then
+                (model, Cmd.none)
+
+            else if model.settings.firstRun then
+                ( { model
+                    | overlay = NoOverlay
+                    , skippedSetup = True
+                    , status = "Setup skipped for now. Press , to open settings."
+                    }
+                , Cmd.blur
+                )
+
+            else
+                ({ model | overlay = NoOverlay }, Cmd.blur)
+
+        _ ->
+            ({ model | overlay = NoOverlay }, Cmd.blur)
+
+
+pickDetectedDevice : Int -> Model -> (Model, Cmd Msg)
+pickDetectedDevice idx model =
+    form =
+        model.settings
+
+    case List.drop idx form.devices |> List.head of
+        Nothing ->
+            (model, Cmd.none)
+
+        Just path ->
+            ( { model
+                | settings =
+                    { form
+                        | device = path
+                        , deviceSelected = Nothing
+                        , message = "Kobo selected. Save to use this mount."
+                    }
+                }
+            , Cmd.focus "settings-device"
+            )
+
+
+testReaderConnection : Model -> (Model, Cmd Msg)
+testReaderConnection model =
+    form =
+        model.settings
+
+    if form.working then
+        (model, Cmd.none)
+
+    else
+        ( { model
+            | busy = Configuring
+            , settings = Settings.setWorking True "Testing reader connection…" form
+            }
+        , Command.run Commands.settingsTestCmd
+            { address = form.reader
+            , folder = form.folder
+            }
+            GotReaderTest
+        )
+
+
+saveSettingsForm : Model -> (Model, Cmd Msg)
+saveSettingsForm model =
+    form =
+        model.settings
+
+    if form.working then
+        (model, Cmd.none)
+
+    else
+        req =
+            { browse = form.browse
+            , output = form.output
+            , device = form.device
+            , reader = form.reader
+            , copyTo = form.copyTo
+            , folder = form.folder
+            }
+
+        ( { model
+            | busy = Configuring
+            , settings = Settings.setWorking True "Saving settings…" form
+            , status = "Saving settings…"
+            }
+        , Command.run Commands.settingsSaveCmd req GotSettingsSaved
+        )
 
 
 -- KEYBOARD
@@ -636,8 +973,83 @@ onKey key model =
                 EditOverlay state ->
                     editKey key state model
 
+                SettingsOverlay state ->
+                    settingsKey key state model
+
                 NoOverlay ->
                     listKey key model
+
+
+settingsKey : Tui.Key -> Settings.DialogState -> Model -> (Model, Cmd Msg)
+settingsKey key state model =
+    case state of
+        Settings.SettingsLoading ->
+            case key of
+                Esc ->
+                    ({ model | overlay = NoOverlay }, Cmd.blur)
+
+                Char "q" ->
+                    ({ model | overlay = NoOverlay }, Cmd.blur)
+
+                _ ->
+                    (model, Cmd.none)
+
+        Settings.SettingsFailed _ ->
+            case key of
+                Esc ->
+                    ({ model | overlay = NoOverlay }, Cmd.blur)
+
+                Char "q" ->
+                    ({ model | overlay = NoOverlay }, Cmd.blur)
+
+                _ ->
+                    (model, Cmd.none)
+
+        Settings.SettingsOpen ->
+            if model.settings.working then
+                (model, Cmd.none)
+
+            else
+                case model.settings.deviceSelected of
+                    Just cursor ->
+                        form =
+                            model.settings
+
+                        last =
+                            max 0 (List.length form.devices - 1)
+
+                        case key of
+                            Esc ->
+                                ( { model | settings = { form | deviceSelected = Nothing } }
+                                , Cmd.focus "settings-device"
+                                )
+
+                            Down ->
+                                ( { model | settings = { form | deviceSelected = Just (min last (cursor + 1)) } }
+                                , Cmd.none
+                                )
+
+                            Up ->
+                                ( { model | settings = { form | deviceSelected = Just (max 0 (cursor - 1)) } }
+                                , Cmd.none
+                                )
+
+                            Enter ->
+                                pickDetectedDevice cursor model
+
+                            _ ->
+                                (model, Cmd.none)
+
+                    Nothing ->
+                        case key of
+                            Esc ->
+                                closeActiveOverlay model
+
+                            Ctrl "s" ->
+                                saveSettingsForm model
+
+                            _ ->
+                                (model, Cmd.none)
 
 
 editKey : Tui.Key -> Edit.DialogState -> Model -> (Model, Cmd Msg)
@@ -1143,6 +1555,16 @@ listKey key model =
             , Command.run Commands.historyCmd () GotHistory
             )
 
+        Char "," ->
+            ( { model | overlay = SettingsOverlay Settings.SettingsLoading }
+            , Command.run Commands.settingsOpenCmd () GotSettingsDraft
+            )
+
+        Char "." ->
+            ( { model | overlay = SettingsOverlay Settings.SettingsLoading }
+            , Command.run Commands.settingsOpenCmd () GotSettingsDraft
+            )
+
         Char "f" ->
             ( { model | overlay = FilterOverlay (Catalog.filterIndex model.activeFilter) }
             , Cmd.none
@@ -1253,6 +1675,19 @@ editHandlers =
     }
 
 
+settingsHandlers : Settings.Handlers Msg
+settingsHandlers =
+    { onChange = SettingsChanged
+    , onFocus = FocusSettingsField
+    , onDetect = DetectKobos
+    , onPickDevice = PickDetectedDevice
+    , onCancelDevices = CancelDevicePicker
+    , onTest = TestReader
+    , onSave = SaveSettings
+    , onClose = CloseOverlay
+    }
+
+
 hintLine : Model -> Str
 hintLine model =
     case model.overlay of
@@ -1280,6 +1715,9 @@ hintLine model =
         EditOverlay _ ->
             "tab/↑/↓ move   ctrl+u clear   ctrl+s save   esc discard"
 
+        SettingsOverlay _ ->
+            "tab/↑/↓ move   ctrl+u clear   ctrl+s save   esc close"
+
         NoOverlay ->
             case model.busy of
                 Copying _ ->
@@ -1291,8 +1729,11 @@ hintLine model =
                 Editing ->
                     "q quit when finished"
 
+                Configuring ->
+                    "q quit when finished"
+
                 NotBusy ->
-                    "? help   enter copy   space mark   / search   f filter   s sort   e edit   r refresh   d copies   h history   q quit"
+                    "? help   enter copy   space mark   / search   f filter   s sort   e edit   , settings   r refresh   d copies   h history   q quit"
 
 
 isErrorStatus : Model -> Bool
@@ -1329,6 +1770,9 @@ view model =
 
             EditOverlay eState ->
                 [Element.inFront (Edit.view editHandlers eState model.edit)]
+
+            SettingsOverlay sState ->
+                [Element.inFront (Settings.view settingsHandlers sState model.settings)]
 
     readingError =
         case model.reading of
@@ -1371,6 +1815,7 @@ view model =
             { readingError = readingError
             , isLoading = model.reading == Loading
             , totalCount = List.length model.books
+            , skippedSetup = model.skippedSetup
             , selected = model.selected
             , marked = model.marked
             }

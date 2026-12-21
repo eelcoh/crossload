@@ -387,6 +387,7 @@ version = "0.1.0"
 dependencies = [
  "ambit-caps",
  "ambit-caps-dir",
+ "ambit-caps-net",
  "ambit-caps-sim",
  "ambit-tui",
  "ambit-tui-sim",
