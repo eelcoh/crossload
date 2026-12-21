@@ -5,15 +5,15 @@
     "tui.commands": ["catalog.refresh", "catalog.page", "history.read", "books.plan", "books.copy", "books.copies", "books.remove", "books.edit.open", "books.edit.save"]
   },
   "uses": [
-    { "capability": "command catalog.refresh", "code": "Command.define", "file": "Main.punk", "line": 336 },
-    { "capability": "command catalog.page", "code": "Command.define", "file": "Main.punk", "line": 344 },
-    { "capability": "command history.read", "code": "Command.define", "file": "Main.punk", "line": 359 },
-    { "capability": "command books.plan", "code": "Command.define", "file": "Main.punk", "line": 367 },
-    { "capability": "job books.copy", "code": "Command.job", "file": "Main.punk", "line": 382 },
-    { "capability": "command books.copies", "code": "Command.define", "file": "Main.punk", "line": 400 },
-    { "capability": "job books.remove", "code": "Command.job", "file": "Main.punk", "line": 415 },
-    { "capability": "command books.edit.open", "code": "Command.define", "file": "Main.punk", "line": 432 },
-    { "capability": "command books.edit.save", "code": "Command.define", "file": "Main.punk", "line": 447 },
-    { "capability": "clock", "code": "Clock.every", "file": "Main.punk", "line": 764 }
+    { "capability": "clock", "code": "Clock.every", "file": "Main.punk", "line": 133 },
+    { "capability": "command catalog.refresh", "code": "Command.define", "file": "Commands.punk", "line": 142 },
+    { "capability": "command catalog.page", "code": "Command.define", "file": "Commands.punk", "line": 149 },
+    { "capability": "command history.read", "code": "Command.define", "file": "Commands.punk", "line": 155 },
+    { "capability": "command books.plan", "code": "Command.define", "file": "Commands.punk", "line": 162 },
+    { "capability": "job books.copy", "code": "Command.job", "file": "Commands.punk", "line": 168 },
+    { "capability": "command books.copies", "code": "Command.define", "file": "Commands.punk", "line": 176 },
+    { "capability": "job books.remove", "code": "Command.job", "file": "Commands.punk", "line": 182 },
+    { "capability": "command books.edit.open", "code": "Command.define", "file": "Commands.punk", "line": 191 },
+    { "capability": "command books.edit.save", "code": "Command.define", "file": "Commands.punk", "line": 199 }
   ]
 }

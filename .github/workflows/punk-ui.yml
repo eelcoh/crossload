@@ -10,8 +10,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # Pinned eelcoh/punk commit until v0.1.10 (Element.table + overlays) is released.
-  PUNK_REV: e470c0a6812dee513b48d124274eb3b672a7b481
+  # Pinned eelcoh/punk commit until v0.1.10 (Element.table, overlays, #339) is released.
+  PUNK_REV: e9eb7f2b46dee30af2c1f0e25eedd83e3f01faac
 
 jobs:
   punk-ui:
@@ -90,7 +90,7 @@ jobs:
         run: |
           export PUNK="$PWD/../punk/zig-out/bin/punk"
           export PUNK_VERSION_PIN="$("$PUNK" --version | head -n 1)"
-          "$PUNK" fmt --check ui/src/Main.punk
+          "$PUNK" fmt --check ui/src/*.punk
           "$PUNK" check --json ui/src/Main.punk | jq -e '.errors == 0 and .warnings == 0'
           cargo fmt --manifest-path ui/host/Cargo.toml -- --check
           cargo clippy --locked --all-targets --manifest-path ui/host/Cargo.toml -- -D warnings

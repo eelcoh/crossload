@@ -1,0 +1,562 @@
+module Commands exposing
+    ( CopiesInfo
+    , CopyAsk
+    , CopyInfo
+    , CopyOutcome
+    , CopyPlan
+    , CopyProgress
+    , DestinationInfo
+    , EditDraft
+    , HistoryEntry
+    , PageReply
+    , RefreshReply
+    , RemoveProgress
+    , copiesCmd
+    , copyJob
+    , copyPlanCmd
+    , editOpenCmd
+    , editSaveCmd
+    , errorText
+    , historyCmd
+    , pageCmd
+    , refreshCmd
+    , removeJob
+    )
+
+import Platform.Command
+import Json.Decode as D
+import Json.Encode as E
+import Catalog
+
+
+{-| Host command boundary for the Crossload TUI (`ui/punk.toml`): DTO types,
+JSON encoders/decoders, and `Command.define` / `Command.job` declarations.
+-}
+
+-- TYPES
+
+type alias HistoryEntry =
+    { stamp : Str
+    , title : Str
+    , to : Str
+    , ok : Bool
+    , detail : Str
+    }
+
+
+type alias RefreshReply =
+    { generation : Int
+    , total : Int
+    , places : Catalog.PlaceStatuses
+    }
+
+
+type alias PageReply =
+    { generation : Int
+    , more : Bool
+    , places : Catalog.PlaceStatuses
+    , items : List Catalog.Book
+    }
+
+
+type alias DestinationInfo =
+    { key : Str
+    , place : Str
+    , label : Str
+    , status : Str
+    , hint : Str
+    , reason : Str
+    , roomLabel : Str
+    , roomShort : Bool
+    }
+
+
+type alias CopyPlan =
+    { generation : Int
+    , ids : List Str
+    , title : Str
+    , header : Str
+    , destinations : List DestinationInfo
+    }
+
+
+type alias CopyAsk =
+    { place : Str
+    , label : Str
+    , reason : Str
+    }
+
+
+type alias CopyProgress =
+    { done : Int
+    , total : Int
+    , text : Str
+    }
+
+
+type alias CopyOutcome =
+    { summary : Str
+    }
+
+
+type alias CopyInfo =
+    { copyId : Str
+    , place : Str
+    , sizeLabel : Str
+    , state : Str
+    , pathLabel : Str
+    , canDelete : Bool
+    , blockShort : Str
+    , blockReason : Str
+    }
+
+
+type alias CopiesInfo =
+    { generation : Int
+    , bookId : Str
+    , title : Str
+    , copies : List CopyInfo
+    }
+
+
+type alias RemoveProgress =
+    { text : Str
+    }
+
+
+type alias EditDraft =
+    { generation : Int
+    , bookId : Str
+    , title : Str
+    , author : Str
+    , series : Str
+    , seriesIndex : Str
+    }
+
+
+-- COMMANDS
+
+refreshCmd : Command () RefreshReply
+refreshCmd =
+    Command.define
+        "catalog.refresh"
+        (fn _ = "{}")
+        (D.parse refreshDecoder)
+
+
+pageCmd : Command { generation : Int, from : Int } PageReply
+pageCmd =
+    Command.define "catalog.page" pageReq (D.parse pageDecoder)
+
+
+historyCmd : Command () (List HistoryEntry)
+historyCmd =
+    Command.define
+        "history.read"
+        (fn _ = "{}")
+        (D.parse historyDecoder)
+
+
+copyPlanCmd : Command { generation : Int, ids : List Str } CopyPlan
+copyPlanCmd =
+    Command.define "books.plan" planReq (D.parse copyPlanDecoder)
+
+
+copyJob : Command.Job { generation : Int, ids : List Str, target : Str, confirmPoor : Bool } CopyProgress CopyOutcome
+copyJob =
+    Command.job
+        "books.copy"
+        copyReq
+        (D.parse copyProgressDecoder)
+        (D.parse copyOutcomeDecoder)
+
+
+copiesCmd : Command { generation : Int, id : Str } CopiesInfo
+copiesCmd =
+    Command.define "books.copies" copiesReq (D.parse copiesDecoder)
+
+
+removeJob : Command.Job { generation : Int, id : Str, copyId : Str } RemoveProgress CopyOutcome
+removeJob =
+    Command.job
+        "books.remove"
+        removeReq
+        (D.parse removeProgressDecoder)
+        (D.parse copyOutcomeDecoder)
+
+
+editOpenCmd : Command { generation : Int, id : Str } EditDraft
+editOpenCmd =
+    Command.define
+        "books.edit.open"
+        editOpenReq
+        (D.parse editDraftDecoder)
+
+
+editSaveCmd : Command { generation : Int, id : Str, title : Str, author : Str, series : Str, seriesIndex : Str } CopyOutcome
+editSaveCmd =
+    Command.define
+        "books.edit.save"
+        editSaveReq
+        (D.parse copyOutcomeDecoder)
+
+
+errorText : Command.Error -> Str
+errorText err =
+    case err of
+        Failed why ->
+            why
+
+        BadReply why ->
+            why
+
+        Cancelled ->
+            "cancelled"
+
+
+-- ENCODERS
+
+pageReq : { generation : Int, from : Int } -> Str
+pageReq req =
+    E.encode 0
+        (E.object
+            [ ("generation", E.int req.generation)
+            , ("from", E.int req.from)
+            ]
+        )
+
+
+planReq : { generation : Int, ids : List Str } -> Str
+planReq req =
+    E.encode 0
+        (E.object
+            [ ("generation", E.int req.generation)
+            , ("ids", E.list E.string req.ids)
+            ]
+        )
+
+
+copyReq : { generation : Int, ids : List Str, target : Str, confirmPoor : Bool } -> Str
+copyReq req =
+    E.encode 0
+        (E.object
+            [ ("generation", E.int req.generation)
+            , ("ids", E.list E.string req.ids)
+            , ("target", E.string req.target)
+            , ("confirmPoor", E.bool req.confirmPoor)
+            ]
+        )
+
+
+copiesReq : { generation : Int, id : Str } -> Str
+copiesReq req =
+    E.encode 0
+        (E.object
+            [ ("generation", E.int req.generation)
+            , ("id", E.string req.id)
+            ]
+        )
+
+
+removeReq : { generation : Int, id : Str, copyId : Str } -> Str
+removeReq req =
+    E.encode 0
+        (E.object
+            [ ("generation", E.int req.generation)
+            , ("id", E.string req.id)
+            , ("copyId", E.string req.copyId)
+            ]
+        )
+
+
+editOpenReq : { generation : Int, id : Str } -> Str
+editOpenReq req =
+    E.encode 0
+        (E.object
+            [ ("generation", E.int req.generation)
+            , ("id", E.string req.id)
+            ]
+        )
+
+
+editSaveReq : { generation : Int, id : Str, title : Str, author : Str, series : Str, seriesIndex : Str } -> Str
+editSaveReq req =
+    E.encode 0
+        (E.object
+            [ ("generation", E.int req.generation)
+            , ("id", E.string req.id)
+            , ("title", E.string req.title)
+            , ("author", E.string req.author)
+            , ("series", E.string req.series)
+            , ("seriesIndex", E.string req.seriesIndex)
+            ]
+        )
+
+
+-- DECODERS
+
+placeDecoder : D.Decoder Catalog.PlaceInfo
+placeDecoder =
+    D.map4
+        (fn st cnt unrd det =
+            { state = st, count = cnt, unreadable = unrd, detail = det }
+        )
+        (D.field "state" D.string)
+        (D.field "count" D.int)
+        (D.field "unreadable" D.int)
+        (D.field "detail" D.string)
+
+
+placesDecoder : D.Decoder Catalog.PlaceStatuses
+placesDecoder =
+    D.map3
+        (fn loc kob cp =
+            { local = loc, kobo = kob, crossPoint = cp }
+        )
+        (D.field "local" placeDecoder)
+        (D.field "kobo" placeDecoder)
+        (D.field "crossPoint" placeDecoder)
+
+
+refreshDecoder : D.Decoder RefreshReply
+refreshDecoder =
+    D.map3
+        (fn gen tot pls =
+            { generation = gen, total = tot, places = pls }
+        )
+        (D.field "generation" D.int)
+        (D.field "total" D.int)
+        (D.field "places" placesDecoder)
+
+
+pageDecoder : D.Decoder PageReply
+pageDecoder =
+    D.map4
+        (fn gen more pls items =
+            { generation = gen, more = more, places = pls, items = items }
+        )
+        (D.field "generation" D.int)
+        (D.field "more" D.bool)
+        (D.field "places" placesDecoder)
+        (D.field "books" (D.list bookDecoder))
+
+
+bookDecoder : D.Decoder Catalog.Book
+bookDecoder =
+    D.map5
+        (fn bid tit auth ser sk =
+            { id = bid
+            , title = tit
+            , author = auth
+            , series = ser
+            , seriesKey = sk
+            }
+        )
+        (D.field "id" D.string)
+        (D.field "title" D.string)
+        (D.field "author" D.string)
+        (D.field "series" D.string)
+        (D.field "seriesKey" D.string)
+        |> D.andThen
+            (fn b1 =
+                D.map5
+                    (fn knd det loc kob cp =
+                        { b1 = b1
+                        , kind = knd
+                        , detail = det
+                        , local = loc
+                        , kobo = kob
+                        , crossPoint = cp
+                        }
+                    )
+                    (D.field "kind" D.string)
+                    (D.field "detail" D.string)
+                    (D.field "local" D.string)
+                    (D.field "kobo" D.string)
+                    (D.field "crossPoint" D.string)
+            )
+        |> D.andThen
+            (fn b2 =
+                D.map5
+                    (fn unrd opt pp pf ppath =
+                        { id = b2.b1.id
+                        , title = b2.b1.title
+                        , author = b2.b1.author
+                        , series = b2.b1.series
+                        , seriesKey = b2.b1.seriesKey
+                        , kind = b2.kind
+                        , detail = b2.detail
+                        , local = b2.local
+                        , kobo = b2.kobo
+                        , crossPoint = b2.crossPoint
+                        , unreadable = unrd
+                        , optimized = opt
+                        , preferredPlace = pp
+                        , preferredFormat = pf
+                        , pathLabel = ppath
+                        }
+                    )
+                    (D.field "unreadable" D.bool)
+                    (D.field "optimized" D.bool)
+                    (D.field "preferredPlace" D.string)
+                    (D.field "preferredFormat" D.string)
+                    (D.field "pathLabel" D.string)
+            )
+
+
+historyDecoder : D.Decoder (List HistoryEntry)
+historyDecoder =
+    D.field "entries" (D.list historyEntryDecoder)
+
+
+historyEntryDecoder : D.Decoder HistoryEntry
+historyEntryDecoder =
+    D.map5
+        (fn ts tit dest okFlag det =
+            { stamp = ts, title = tit, to = dest, ok = okFlag, detail = det }
+        )
+        (D.field "stamp" D.string)
+        (D.field "title" D.string)
+        (D.field "to" D.string)
+        (D.field "ok" D.bool)
+        (D.field "detail" D.string)
+
+
+destinationDecoder : D.Decoder DestinationInfo
+destinationDecoder =
+    D.map4
+        (fn key place label st =
+            { key = key, place = place, label = label, status = st }
+        )
+        (D.field "key" D.string)
+        (D.field "place" D.string)
+        (D.field "label" D.string)
+        (D.field "status" D.string)
+        |> D.andThen
+            (fn d1 =
+                D.map4
+                    (fn hnt rsn rLbl rShort =
+                        { key = d1.key
+                        , place = d1.place
+                        , label = d1.label
+                        , status = d1.status
+                        , hint = hnt
+                        , reason = rsn
+                        , roomLabel = rLbl
+                        , roomShort = rShort
+                        }
+                    )
+                    (D.field "hint" D.string)
+                    (D.field "reason" D.string)
+                    (D.field "roomLabel" D.string)
+                    (D.field "roomShort" D.bool)
+            )
+
+
+copyPlanDecoder : D.Decoder CopyPlan
+copyPlanDecoder =
+    D.map5
+        (fn gen ids tit hdr dests =
+            { generation = gen
+            , ids = ids
+            , title = tit
+            , header = hdr
+            , destinations = dests
+            }
+        )
+        (D.field "generation" D.int)
+        (D.field "ids" (D.list D.string))
+        (D.field "title" D.string)
+        (D.field "header" D.string)
+        (D.field "destinations" (D.list destinationDecoder))
+
+
+copyProgressDecoder : D.Decoder CopyProgress
+copyProgressDecoder =
+    D.map3
+        (fn dn tot txt =
+            { done = dn, total = tot, text = txt }
+        )
+        (D.field "done" D.int)
+        (D.field "total" D.int)
+        (D.field "text" D.string)
+
+
+copyOutcomeDecoder : D.Decoder CopyOutcome
+copyOutcomeDecoder =
+    D.map (fn s = { summary = s }) (D.field "summary" D.string)
+
+
+copyInfoDecoder : D.Decoder CopyInfo
+copyInfoDecoder =
+    D.map4
+        (fn cid place sz st =
+            { copyId = cid, place = place, sizeLabel = sz, state = st }
+        )
+        (D.field "copyId" D.string)
+        (D.field "place" D.string)
+        (D.field "sizeLabel" D.string)
+        (D.field "state" D.string)
+        |> D.andThen
+            (fn c1 =
+                D.map4
+                    (fn pl canDel bShort bReason =
+                        { copyId = c1.copyId
+                        , place = c1.place
+                        , sizeLabel = c1.sizeLabel
+                        , state = c1.state
+                        , pathLabel = pl
+                        , canDelete = canDel
+                        , blockShort = bShort
+                        , blockReason = bReason
+                        }
+                    )
+                    (D.field "pathLabel" D.string)
+                    (D.field "canDelete" D.bool)
+                    (D.field "blockShort" D.string)
+                    (D.field "blockReason" D.string)
+            )
+
+
+copiesDecoder : D.Decoder CopiesInfo
+copiesDecoder =
+    D.map4
+        (fn gen bid tit cps =
+            { generation = gen, bookId = bid, title = tit, copies = cps }
+        )
+        (D.field "generation" D.int)
+        (D.field "bookId" D.string)
+        (D.field "title" D.string)
+        (D.field "copies" (D.list copyInfoDecoder))
+
+
+removeProgressDecoder : D.Decoder RemoveProgress
+removeProgressDecoder =
+    D.map (fn txt = { text = txt }) (D.field "text" D.string)
+
+
+editDraftDecoder : D.Decoder EditDraft
+editDraftDecoder =
+    D.map4
+        (fn gen bid tit auth =
+            { generation = gen, bookId = bid, title = tit, author = auth }
+        )
+        (D.field "generation" D.int)
+        (D.field "bookId" D.string)
+        (D.field "title" D.string)
+        (D.field "author" D.string)
+        |> D.andThen
+            (fn d1 =
+                D.map2
+                    (fn ser idx =
+                        { generation = d1.generation
+                        , bookId = d1.bookId
+                        , title = d1.title
+                        , author = d1.author
+                        , series = ser
+                        , seriesIndex = idx
+                        }
+                    )
+                    (D.field "series" D.string)
+                    (D.field "seriesIndex" D.string)
+            )

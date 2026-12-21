@@ -1,0 +1,254 @@
+module Edit exposing
+    ( DialogState(..)
+    , Form
+    , Handlers
+    , emptyForm
+    , fieldId
+    , setField
+    , view
+    )
+
+import Platform.Tui
+import Platform.Element
+import Platform.Font
+import Platform.Border
+import Platform.Events
+import Platform.Input
+import Theme
+
+
+{-| Metadata edit dialog (`e`): state, field helpers, key routing, and view.
+
+`Form` stays as a flat field on `Main.Model` rather than inside `DialogState`
+to avoid the Roc RC double-free tracked in `eelcoh/punk#338`.
+-}
+
+type alias Form =
+    { generation : Int
+    , bookId : Str
+    , bookTitle : Str
+    , title : Str
+    , author : Str
+    , series : Str
+    , seriesIndex : Str
+    , message : Str
+    , saving : Bool
+    }
+
+
+type DialogState
+    = EditLoading
+    | EditFailed Str
+    | EditOpen
+
+
+type alias Handlers msg =
+    { onChange : Int -> Str -> msg
+    , onFocus : Int -> msg
+    , onSave : msg
+    , onClose : msg
+    }
+
+
+emptyForm : Form
+emptyForm =
+    { generation = 0
+    , bookId = ""
+    , bookTitle = ""
+    , title = ""
+    , author = ""
+    , series = ""
+    , seriesIndex = ""
+    , message = ""
+    , saving = False
+    }
+
+
+fieldId : Int -> Str
+fieldId idx =
+    case idx of
+        0 ->
+            "edit-title"
+
+        1 ->
+            "edit-author"
+
+        2 ->
+            "edit-series"
+
+        3 ->
+            "edit-index"
+
+        4 ->
+            "edit-save"
+
+        _ ->
+            "edit-cancel"
+
+
+setField : Int -> Str -> Form -> Form
+setField idx val form =
+    case idx of
+        0 ->
+            { form | title = val, message = "" }
+
+        1 ->
+            { form | author = val, message = "" }
+
+        2 ->
+            { form | series = val, message = "" }
+
+        3 ->
+            { form | seriesIndex = val, message = "" }
+
+        _ ->
+            form
+
+
+editFieldKey : Handlers msg -> Int -> Tui.Key -> Maybe msg
+editFieldKey handlers idx key =
+    onChange =
+        handlers.onChange
+
+    onFocus =
+        handlers.onFocus
+
+    case key of
+        Ctrl "s" ->
+            Just handlers.onSave
+
+        Ctrl "u" ->
+            Just (onChange idx "")
+
+        Esc ->
+            Just handlers.onClose
+
+        Enter ->
+            Just (onFocus (modBy 6 (idx + 1)))
+
+        Down ->
+            Just (onFocus (modBy 6 (idx + 1)))
+
+        Up ->
+            Just (onFocus (modBy 6 (idx + 5)))
+
+        _ ->
+            Nothing
+
+
+editButtonKey : Handlers msg -> Int -> Tui.Key -> Maybe msg
+editButtonKey handlers idx key =
+    onFocus =
+        handlers.onFocus
+
+    case key of
+        Ctrl "s" ->
+            Just handlers.onSave
+
+        Esc ->
+            Just handlers.onClose
+
+        Down ->
+            Just (onFocus (modBy 6 (idx + 1)))
+
+        Up ->
+            Just (onFocus (modBy 6 (idx + 5)))
+
+        _ ->
+            Nothing
+
+
+editInput : Handlers msg -> Str -> Int -> Str -> Str -> Str -> Element msg
+editInput handlers elId idx lbl placeholder value =
+    onChange =
+        handlers.onChange
+
+    Input.text
+        [ Element.id elId
+        , Element.width Element.fill
+        , Events.onKey (editFieldKey handlers idx)
+        ]
+        { onChange = fn v = onChange idx v
+        , text = value
+        , placeholder = Just (Input.placeholder [] (Element.text placeholder))
+        , label = Input.labelLeft [] (Element.el [Font.bold] (Element.text lbl))
+        }
+
+
+view : Handlers msg -> DialogState -> Form -> Element msg
+view handlers state form =
+    case state of
+        EditLoading ->
+            Theme.dialogBox 576 " Correct " [Element.text "Loading book metadata…"]
+
+        EditFailed why ->
+            Theme.dialogBox 576
+                " Correct "
+                [ Element.el [Font.color Theme.red] (Element.text why)
+                , Element.text "esc close"
+                ]
+
+        EditOpen ->
+            statusText =
+                if form.saving then
+                    "Saving… the book is written to the import folder once this finishes"
+
+                else if form.message /= "" then
+                    form.message
+
+                else
+                    "Saves a corrected copy in the import folder; the original is left unchanged."
+
+            statusColor =
+                if form.message /= "" && not form.saving then
+                    Theme.red
+
+                else
+                    Theme.panelMuted
+
+            Theme.dialogBox 608
+                " Correct · ${form.bookTitle} "
+                [ editInput
+                    handlers
+                    "edit-title"
+                    0
+                    "Title     "
+                    "Book title"
+                    form.title
+                , editInput
+                    handlers
+                    "edit-author"
+                    1
+                    "Author    "
+                    "Author name"
+                    form.author
+                , editInput handlers "edit-series" 2 "Series    " "Series name (optional)" form.series
+                , editInput
+                    handlers
+                    "edit-index"
+                    3
+                    "Position  "
+                    "Number in series (optional)"
+                    form.seriesIndex
+                , Element.text " "
+                , Element.el [Font.color statusColor] (Element.text statusText)
+                , Element.row [Element.spacing 16]
+                    [ Input.button
+                        [ Element.id "edit-save"
+                        , Border.width 1
+                        , Events.onKey (editButtonKey handlers 4)
+                        ]
+                        { onPress = Just handlers.onSave
+                        , label = Element.text " Save and rescan "
+                        }
+                    , Input.button
+                        [ Element.id "edit-cancel"
+                        , Border.width 1
+                        , Events.onKey (editButtonKey handlers 5)
+                        ]
+                        { onPress = Just handlers.onClose
+                        , label = Element.text " Cancel "
+                        }
+                    ]
+                , Element.el [Font.color Theme.cyan] (Element.text "Tab/↑/↓ move · Ctrl+U clear · Ctrl+S save · Esc discard")
+                ]
