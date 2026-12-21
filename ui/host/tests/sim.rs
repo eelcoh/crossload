@@ -947,3 +947,113 @@ fn edits_local_epub_metadata_into_import_folder_and_validates() {
     assert_eq!(meta.series.as_deref(), Some("Chronicles"));
     assert_eq!(meta.series_index, Some(2.0));
 }
+
+#[test]
+fn editing_long_fields_preserves_full_text_and_refuses_oversized_values() {
+    let long_author = "Firstname Lastname, Second Author, Third Author, Fourth Author";
+    assert!(long_author.len() > 48);
+
+    // Subtest 1: editing only the title preserves the full >48-column author.
+    let fx = Fixture::new();
+    fx.books
+        .file("long.epub", epub("Long Author Book", long_author));
+    let mut sim = fx.start(100, 24);
+    sim.key('e')
+        .key(ambit_tui::Key::ctrl('u'))
+        .keys("Long Author Book Revised")
+        .key(ambit_tui::Key::ctrl('s'));
+    let screen = sim.screen();
+    assert!(
+        screen.contains("Saved the corrected book as import/long.epub"),
+        "{screen}"
+    );
+    let corrected = fx.import.read("long.epub").expect("corrected epub written");
+    let meta = crossload::epub::metadata_from(&corrected).unwrap().unwrap();
+    assert_eq!(meta.title.as_deref(), Some("Long Author Book Revised"));
+    assert_eq!(meta.author.as_str(), long_author);
+    assert!(!meta.author.contains('…'));
+
+    // Subtest 2: editing the long author writes the full edited value with no ellipsis.
+    let fx2 = Fixture::new();
+    fx2.books
+        .file("long.epub", epub("Long Author Book", long_author));
+    let edited_author = "Firstname Lastname, Second Author, Third Author, Fifth Author";
+    let mut sim2 = fx2.start(100, 24);
+    sim2.key('e')
+        .key(KeyCode::Down)
+        .key(ambit_tui::Key::ctrl('u'))
+        .keys(edited_author)
+        .key(ambit_tui::Key::ctrl('s'));
+    let screen2 = sim2.screen();
+    assert!(
+        screen2.contains("Saved the corrected book as import/long.epub"),
+        "{screen2}"
+    );
+    let corrected2 = fx2
+        .import
+        .read("long.epub")
+        .expect("corrected epub written");
+    let meta2 = crossload::epub::metadata_from(&corrected2)
+        .unwrap()
+        .unwrap();
+    assert_eq!(meta2.author.as_str(), edited_author);
+    assert!(!meta2.author.contains('…'));
+
+    // Subtest 3: oversized (>1 KiB) stored field refuses open; oversized submitted field refuses save.
+    let huge_author = "A".repeat(1200);
+    let fx3 = Fixture::new();
+    fx3.books
+        .file("huge.epub", epub("Huge Author", &huge_author));
+    let host3 = CatalogHost::new(fx3.library());
+    let cancel = Cancel::default();
+    let refresh3: serde_json::Value =
+        serde_json::from_str(&host3.catalog_refresh("{}", &cancel).unwrap()).unwrap();
+    let gen3 = refresh3["generation"].as_u64().unwrap();
+    let page3: serde_json::Value = serde_json::from_str(
+        &host3
+            .catalog_page(
+                &serde_json::json!({ "generation": gen3, "from": 0 }).to_string(),
+                &cancel,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    let id3 = page3["books"][0]["id"].as_str().unwrap();
+    let open_err = host3
+        .books_edit_open(
+            &serde_json::json!({ "generation": gen3, "id": id3 }).to_string(),
+            &cancel,
+        )
+        .unwrap_err();
+    assert!(open_err.contains("too long to edit"), "{open_err}");
+
+    let host2 = CatalogHost::new(fx2.library());
+    let refresh2: serde_json::Value =
+        serde_json::from_str(&host2.catalog_refresh("{}", &cancel).unwrap()).unwrap();
+    let gen2 = refresh2["generation"].as_u64().unwrap();
+    let page2: serde_json::Value = serde_json::from_str(
+        &host2
+            .catalog_page(
+                &serde_json::json!({ "generation": gen2, "from": 0 }).to_string(),
+                &cancel,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    let id2 = page2["books"][0]["id"].as_str().unwrap();
+    let save_err = host2
+        .books_edit_save(
+            &serde_json::json!({
+                "generation": gen2,
+                "id": id2,
+                "title": "T".repeat(1200),
+                "author": long_author,
+                "series": "",
+                "seriesIndex": "",
+            })
+            .to_string(),
+            &cancel,
+        )
+        .unwrap_err();
+    assert!(save_err.contains("too long to edit"), "{save_err}");
+}

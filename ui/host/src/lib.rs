@@ -33,6 +33,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 const MAX_REPLY_BYTES: usize = 48 * 1024;
 const MAX_PAGE_ITEMS: usize = 25;
 const MAX_HISTORY_ENTRIES: usize = 200;
+const MAX_EDIT_FIELD_BYTES: usize = 1024;
 const PLACES: [Place; 3] = [Place::Local, Place::Kobo, Place::CrossPoint];
 
 #[derive(Clone, Debug)]
@@ -249,6 +250,13 @@ impl CatalogHost {
             summary: shorten(&summary, 220),
         })
         .map_err(|e| e.to_string())
+    }
+
+    fn sanitize_local_paths(&self, text: &str) -> String {
+        let books_root = self.library.books.display.trim_end_matches('/');
+        let import_root = self.library.import.display.trim_end_matches('/');
+        text.replace(&format!("{import_root}/"), "import/")
+            .replace(&format!("{books_root}/"), "books/")
     }
 }
 
@@ -605,16 +613,20 @@ impl Commands for CatalogHost {
         serde_json::to_string(&EditDraftReply {
             generation: req.generation,
             book_id: req.id,
-            title: shorten(&book.title, 80),
-            author: shorten(&book.author, 48),
-            series: shorten(book.series.as_deref().unwrap_or(""), 60),
-            series_index: shorten(&format_series_index(book.series_index), 24),
+            title: check_edit_field("Title", &book.title)?,
+            author: check_edit_field("Author", &book.author)?,
+            series: check_edit_field("Series", book.series.as_deref().unwrap_or(""))?,
+            series_index: check_edit_field("Position", &format_series_index(book.series_index))?,
         })
         .map_err(|e| e.to_string())
     }
 
     fn books_edit_save(&self, arg: &str, _cancel: &Cancel) -> Result<String, String> {
         let req: EditSaveRequest = serde_json::from_str(arg).map_err(|e| e.to_string())?;
+        let req_title = check_edit_field("Title", &req.title)?;
+        let req_author = check_edit_field("Author", &req.author)?;
+        let req_series = check_edit_field("Series", &req.series)?;
+        let req_index = check_edit_field("Position", &req.series_index)?;
         let (source_path, before_title, before_author, before_series, before_index) = {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if req.generation != state.generation {
@@ -629,10 +641,10 @@ impl Commands for CatalogHost {
             let copy = local_epub_copy(book)?;
             (
                 copy.path.clone(),
-                shorten(&book.title, 80),
-                shorten(&book.author, 48),
-                shorten(book.series.as_deref().unwrap_or(""), 60),
-                shorten(&format_series_index(book.series_index), 24),
+                check_edit_field("Title", &book.title)?,
+                check_edit_field("Author", &book.author)?,
+                check_edit_field("Series", book.series.as_deref().unwrap_or(""))?,
+                check_edit_field("Position", &format_series_index(book.series_index))?,
             )
         };
 
@@ -640,41 +652,34 @@ impl Commands for CatalogHost {
             let next = next.trim();
             (next != before.trim()).then(|| next.to_owned())
         };
-        let series_changed = changed(&req.series, &before_series);
+        let series_changed = changed(&req_series, &before_series);
         let edit = metadata::Edit {
-            title: changed(&req.title, &before_title),
-            author: changed(&req.author, &before_author),
+            title: changed(&req_title, &before_title),
+            author: changed(&req_author, &before_author),
             series: series_changed.clone(),
-            series_index: changed(&req.series_index, &before_index).or_else(|| {
-                series_changed
-                    .as_ref()
-                    .map(|_| req.series_index.trim().to_owned())
-            }),
+            series_index: changed(&req_index, &before_index)
+                .or_else(|| series_changed.as_ref().map(|_| req_index.trim().to_owned())),
         };
         if edit.is_empty() {
             return Err("Nothing was changed.".to_string());
         }
-        if req.title.trim().is_empty() {
+        if req_title.trim().is_empty() {
             return Err("A book needs a title.".to_string());
         }
-        let idx_trimmed = req.series_index.trim();
+        let idx_trimmed = req_index.trim();
         if !idx_trimmed.is_empty() && !idx_trimmed.parse::<f32>().is_ok_and(f32::is_finite) {
             return Err("A position in a series has to be a number.".to_string());
         }
 
         match books::correct(&self.library, &source_path, &edit) {
-            Ok(msg) => {
-                let books_root = self.library.books.display.trim_end_matches('/');
-                let import_root = self.library.import.display.trim_end_matches('/');
-                let shown = msg
-                    .replace(&format!("{import_root}/"), "import/")
-                    .replace(&format!("{books_root}/"), "books/");
-                serde_json::to_string(&CopyReply {
-                    summary: shorten(&shown, 200),
-                })
-                .map_err(|e| e.to_string())
-            }
-            Err(err) => Err(shorten(&format!("{err:#}"), 200)),
+            Ok(msg) => serde_json::to_string(&CopyReply {
+                summary: shorten(&self.sanitize_local_paths(&msg), 200),
+            })
+            .map_err(|e| e.to_string()),
+            Err(err) => Err(shorten(
+                &self.sanitize_local_paths(&format!("{err:#}")),
+                200,
+            )),
         }
     }
 }
@@ -887,6 +892,14 @@ fn format_series_index(index: Option<f32>) -> String {
         Some(idx) => format!("{idx}"),
         None => String::new(),
     }
+}
+
+fn check_edit_field(label: &str, value: &str) -> Result<String, String> {
+    let cleaned = clean(value);
+    if cleaned.len() > MAX_EDIT_FIELD_BYTES {
+        return Err(format!("{label} is too long to edit here (over 1 KiB)."));
+    }
+    Ok(cleaned)
 }
 
 enum DestState {
