@@ -21,3 +21,5 @@ files = "none"
 "books.copy" = { progress = true, serial = true }
 "books.copies" = {}
 "books.remove" = { progress = true, serial = true }
+"books.edit.open" = {}
+"books.edit.save" = { serial = true }

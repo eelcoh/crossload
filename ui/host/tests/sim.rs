@@ -364,6 +364,12 @@ fn narrow_terminal_and_refresh_error_recovery() {
         fn books_remove(&self, arg: &str, job: &Job) -> Result<String, String> {
             self.inner.books_remove(arg, job)
         }
+        fn books_edit_open(&self, arg: &str, cancel: &Cancel) -> Result<String, String> {
+            self.inner.books_edit_open(arg, cancel)
+        }
+        fn books_edit_save(&self, arg: &str, cancel: &Cancel) -> Result<String, String> {
+            self.inner.books_edit_save(arg, cancel)
+        }
     }
     let host = FlakyHost {
         fail: AtomicBool::new(true),
@@ -764,4 +770,180 @@ fn only_card_copy_can_be_deleted_and_only_after_y() {
     );
     assert!(fx.card.read("Author/Book.epub").is_none());
     assert!(fx.books.read("book.epub").is_some());
+}
+
+#[test]
+fn edits_local_epub_metadata_into_import_folder_and_validates() {
+    // Part 1: ACSM request cannot be edited.
+    let acsm_fx = Fixture::new();
+    let acsm_bytes = b"<fulfillmentToken xmlns='http://ns.adobe.com/adept'/>".to_vec();
+    acsm_fx.books.file("loan.acsm", acsm_bytes);
+    let mut sim = acsm_fx.start(90, 24);
+    sim.key('e');
+    assert!(
+        sim.screen()
+            .contains("Only a book's own metadata can be corrected."),
+        "{}",
+        sim.screen()
+    );
+
+    // Part 2: Card-only EPUB cannot be edited.
+    let remote_fx = Fixture::new();
+    remote_fx
+        .card
+        .file("Author/Remote.epub", epub("Remote", "Author"));
+    let mut sim = remote_fx.start(90, 24);
+    sim.key('e');
+    assert!(
+        sim.screen()
+            .contains("Only a local EPUB can be corrected; copy it here first."),
+        "{}",
+        sim.screen()
+    );
+
+    // Part 3: Local EPUB validation (host + UI) and save into import/.
+    let fx = Fixture::new();
+    let original = epub("Dune", "Frank Herbert");
+    fx.books.file("dune.epub", original.clone());
+
+    let host = CatalogHost::new(fx.library());
+    let cancel = Cancel::default();
+    let refresh: serde_json::Value =
+        serde_json::from_str(&host.catalog_refresh("{}", &cancel).unwrap()).unwrap();
+    let generation = refresh["generation"].as_u64().unwrap();
+    let page: serde_json::Value = serde_json::from_str(
+        &host
+            .catalog_page(
+                &serde_json::json!({ "generation": generation, "from": 0 }).to_string(),
+                &cancel,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    let book_id = page["books"][0]["id"].as_str().unwrap();
+
+    // Host refuses stale generation, unchanged fields, empty title, and non-finite index.
+    let draft_json = host
+        .books_edit_open(
+            &serde_json::json!({ "generation": generation, "id": book_id }).to_string(),
+            &cancel,
+        )
+        .unwrap();
+    assert!(!draft_json.contains("/books"), "{draft_json}");
+    assert!(
+        host.books_edit_save(
+            &serde_json::json!({
+                "generation": generation + 1,
+                "id": book_id,
+                "title": "Dune Revised",
+                "author": "Frank Herbert",
+                "series": "",
+                "seriesIndex": "",
+            })
+            .to_string(),
+            &cancel,
+        )
+        .is_err()
+    );
+    assert!(
+        host.books_edit_save(
+            &serde_json::json!({
+                "generation": generation,
+                "id": book_id,
+                "title": "Dune",
+                "author": "Frank Herbert",
+                "series": "",
+                "seriesIndex": "",
+            })
+            .to_string(),
+            &cancel,
+        )
+        .unwrap_err()
+        .contains("Nothing was changed.")
+    );
+    assert!(
+        host.books_edit_save(
+            &serde_json::json!({
+                "generation": generation,
+                "id": book_id,
+                "title": "   ",
+                "author": "Frank Herbert",
+                "series": "",
+                "seriesIndex": "",
+            })
+            .to_string(),
+            &cancel,
+        )
+        .unwrap_err()
+        .contains("A book needs a title.")
+    );
+    assert!(
+        host.books_edit_save(
+            &serde_json::json!({
+                "generation": generation,
+                "id": book_id,
+                "title": "Dune Revised",
+                "author": "Frank Herbert",
+                "series": "Chronicles",
+                "seriesIndex": "NaN",
+            })
+            .to_string(),
+            &cancel,
+        )
+        .unwrap_err()
+        .contains("number")
+    );
+
+    // Sim UI: verify toolbar spacing fix, validation error stays open, and Ctrl+S writes import/.
+    let mut sim = fx.start(100, 24);
+    assert!(
+        sim.screen().contains("All books 1 of 1"),
+        "{}",
+        sim.screen()
+    );
+    sim.key('e');
+    assert!(sim.screen().contains("Correct · Dune"), "{}", sim.screen());
+
+    // Edit title, author, series, and enter invalid position.
+    sim.key(ambit_tui::Key::ctrl('u'))
+        .keys("Dune Revised")
+        .key(KeyCode::Down)
+        .key(ambit_tui::Key::ctrl('u'))
+        .keys("F. Herbert")
+        .key(KeyCode::Down)
+        .keys("Chronicles")
+        .key(KeyCode::Down)
+        .keys("bad")
+        .key(ambit_tui::Key::ctrl('s'));
+    let screen = sim.screen();
+    assert!(
+        screen.contains("A position in a series has to be a number."),
+        "{screen}"
+    );
+    assert!(fx.import.read("dune.epub").is_none());
+
+    // Fix position and save with Ctrl+S.
+    sim.key(ambit_tui::Key::ctrl('u'))
+        .keys("2")
+        .key(ambit_tui::Key::ctrl('s'));
+    let screen = sim.screen();
+    assert!(
+        screen.contains("Saved the corrected book as import/dune.epub"),
+        "{screen}"
+    );
+    assert!(!screen.contains("/import/"), "{screen}");
+    assert!(!screen.contains("/books/"), "{screen}");
+    assert!(screen.contains("Dune Revised"), "{screen}");
+    assert!(screen.contains("Chronicles #2"), "{screen}");
+
+    // Original in books/ is untouched; corrected copy in import/ has updated metadata.
+    assert_eq!(fx.books.read("dune.epub").unwrap(), original);
+    let corrected_bytes = fx.import.read("dune.epub").expect("corrected epub written");
+    let meta = crossload::epub::metadata_from(&corrected_bytes)
+        .unwrap()
+        .unwrap();
+    assert_eq!(meta.title.as_deref(), Some("Dune Revised"));
+    assert_eq!(meta.author.as_str(), "F. Herbert");
+    assert_eq!(meta.series.as_deref(), Some("Chronicles"));
+    assert_eq!(meta.series_index, Some(2.0));
 }

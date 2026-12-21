@@ -10,7 +10,9 @@
 //!   via `shorten`/`tail`, safely under `punk-tui`'s 64 KiB cap.
 //! - Host-side enforcement: `books.copy` re-checks destination eligibility and `confirmPoor`
 //!   before writing; `books.remove` delegates to [`crossload::books::remove`], enforcing mounted
-//!   card only, at least two copies, not Kobo-locked, not unreadable, and SHA-256 readback match.
+//!   card only, at least two copies, not Kobo-locked, not unreadable, and SHA-256 readback match;
+//!   `books.edit.save` writes a corrected EPUB copy into the import folder via
+//!   [`crossload::books::correct`] while leaving the original untouched.
 //! - Mutex discipline: `self.state` is never held across filesystem, device, or network I/O.
 
 use std::sync::Mutex;
@@ -21,6 +23,7 @@ use crossload::books::{self, Book, Library, Place, Scan, Snapshot};
 use crossload::cache;
 use crossload::format::Format;
 use crossload::history;
+use crossload::metadata;
 use crossload::pdf::Verdict;
 use crossload_ui::{Commands, WithCommands};
 use punk_tui::{Cancel, Job};
@@ -588,6 +591,92 @@ impl Commands for CatalogHost {
             Err(err) => Err(shorten(&format!("{err:#}"), 200)),
         }
     }
+
+    fn books_edit_open(&self, arg: &str, _cancel: &Cancel) -> Result<String, String> {
+        let req: CopiesRequest = serde_json::from_str(arg).map_err(|e| e.to_string())?;
+        let (_, resolved) = self.resolve_entries(req.generation, std::slice::from_ref(&req.id))?;
+        let Some((_, entry)) = resolved.first() else {
+            return Err("That book is gone; refresh and look again.".to_string());
+        };
+        let StoredEntry::Book(book) = entry else {
+            return Err("Only a book's own metadata can be corrected.".to_string());
+        };
+        let _ = local_epub_copy(book)?;
+        serde_json::to_string(&EditDraftReply {
+            generation: req.generation,
+            book_id: req.id,
+            title: shorten(&book.title, 80),
+            author: shorten(&book.author, 48),
+            series: shorten(book.series.as_deref().unwrap_or(""), 60),
+            series_index: shorten(&format_series_index(book.series_index), 24),
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn books_edit_save(&self, arg: &str, _cancel: &Cancel) -> Result<String, String> {
+        let req: EditSaveRequest = serde_json::from_str(arg).map_err(|e| e.to_string())?;
+        let (source_path, before_title, before_author, before_series, before_index) = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if req.generation != state.generation {
+                return Err("Library changed; refresh and try again.".to_string());
+            }
+            let Some((_, entry)) = state.entries.iter().find(|(eid, _)| eid == &req.id) else {
+                return Err("That book is gone; refresh and look again.".to_string());
+            };
+            let StoredEntry::Book(book) = entry else {
+                return Err("Only a book's own metadata can be corrected.".to_string());
+            };
+            let copy = local_epub_copy(book)?;
+            (
+                copy.path.clone(),
+                shorten(&book.title, 80),
+                shorten(&book.author, 48),
+                shorten(book.series.as_deref().unwrap_or(""), 60),
+                shorten(&format_series_index(book.series_index), 24),
+            )
+        };
+
+        let changed = |next: &str, before: &str| {
+            let next = next.trim();
+            (next != before.trim()).then(|| next.to_owned())
+        };
+        let series_changed = changed(&req.series, &before_series);
+        let edit = metadata::Edit {
+            title: changed(&req.title, &before_title),
+            author: changed(&req.author, &before_author),
+            series: series_changed.clone(),
+            series_index: changed(&req.series_index, &before_index).or_else(|| {
+                series_changed
+                    .as_ref()
+                    .map(|_| req.series_index.trim().to_owned())
+            }),
+        };
+        if edit.is_empty() {
+            return Err("Nothing was changed.".to_string());
+        }
+        if req.title.trim().is_empty() {
+            return Err("A book needs a title.".to_string());
+        }
+        let idx_trimmed = req.series_index.trim();
+        if !idx_trimmed.is_empty() && !idx_trimmed.parse::<f32>().is_ok_and(f32::is_finite) {
+            return Err("A position in a series has to be a number.".to_string());
+        }
+
+        match books::correct(&self.library, &source_path, &edit) {
+            Ok(msg) => {
+                let books_root = self.library.books.display.trim_end_matches('/');
+                let import_root = self.library.import.display.trim_end_matches('/');
+                let shown = msg
+                    .replace(&format!("{import_root}/"), "import/")
+                    .replace(&format!("{books_root}/"), "books/");
+                serde_json::to_string(&CopyReply {
+                    summary: shorten(&shown, 200),
+                })
+                .map_err(|e| e.to_string())
+            }
+            Err(err) => Err(shorten(&format!("{err:#}"), 200)),
+        }
+    }
 }
 
 /// Builds the punk-lang crossload app wired to `library` and `clock`.
@@ -754,6 +843,50 @@ struct CopiesReply {
     book_id: String,
     title: String,
     copies: Vec<CopyInfoDto>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EditSaveRequest {
+    generation: u64,
+    id: String,
+    title: String,
+    author: String,
+    series: String,
+    series_index: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EditDraftReply {
+    generation: u64,
+    book_id: String,
+    title: String,
+    author: String,
+    series: String,
+    series_index: String,
+}
+
+fn local_epub_copy(book: &Book) -> Result<&books::Copy, String> {
+    let copy = book
+        .copies
+        .iter()
+        .find(|copy| copy.place == Place::Local && copy.format.rewritten())
+        .ok_or_else(|| "Only a local EPUB can be corrected; copy it here first.".to_string())?;
+    if copy.sha.is_empty() {
+        return Err(
+            "This copy could not be read during discovery; resolve that first.".to_string(),
+        );
+    }
+    Ok(copy)
+}
+
+fn format_series_index(index: Option<f32>) -> String {
+    match index.filter(|i| i.is_finite()) {
+        Some(idx) if idx.fract() == 0.0 => format!("{}", idx as i64),
+        Some(idx) => format!("{idx}"),
+        None => String::new(),
+    }
 }
 
 enum DestState {

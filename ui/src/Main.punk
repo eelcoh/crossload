@@ -172,6 +172,29 @@ type alias RemoveProgress =
     }
 
 
+type alias EditDraft =
+    { generation : Int
+    , bookId : Str
+    , title : Str
+    , author : Str
+    , series : Str
+    , seriesIndex : Str
+    }
+
+
+type alias EditForm =
+    { generation : Int
+    , bookId : Str
+    , bookTitle : Str
+    , title : Str
+    , author : Str
+    , series : Str
+    , seriesIndex : Str
+    , message : Str
+    , saving : Bool
+    }
+
+
 type Reading
     = Loading
     | Ready
@@ -182,6 +205,7 @@ type BusyState
     = NotBusy
     | Copying { done : Int, total : Int }
     | Removing
+    | Editing
 
 
 type Sort
@@ -217,6 +241,12 @@ type CopiesDialogState
     | CopiesReady CopiesInfo (Maybe CopyInfo)
 
 
+type EditDialogState
+    = EditLoading
+    | EditFailed Str
+    | EditOpen
+
+
 type Overlay
     = NoOverlay
     | HelpOverlay Int
@@ -224,6 +254,7 @@ type Overlay
     | HistoryOverlay HistoryState
     | CopyOverlay CopyDialogState
     | CopiesOverlay CopiesDialogState
+    | EditOverlay EditDialogState
 
 
 type alias Model =
@@ -242,8 +273,23 @@ type alias Model =
     , selected : Int
     , marked : List Str
     , overlay : Overlay
+    , edit : EditForm
     , tick : Int
     , status : Str
+    }
+
+
+emptyEditForm : EditForm
+emptyEditForm =
+    { generation = 0
+    , bookId = ""
+    , bookTitle = ""
+    , title = ""
+    , author = ""
+    , series = ""
+    , seriesIndex = ""
+    , message = ""
+    , saving = False
     }
 
 
@@ -274,6 +320,7 @@ init =
         , selected = 0
         , marked = []
         , overlay = NoOverlay
+        , edit = emptyEditForm
         , tick = 0
         , status = "Discovering books…"
         }
@@ -376,6 +423,40 @@ removeJob =
                 )
         )
         (D.parse removeProgressDecoder)
+        (D.parse copyOutcomeDecoder)
+
+
+editOpenCmd : Command { generation : Int, id : Str } EditDraft
+editOpenCmd =
+    Command.define
+        "books.edit.open"
+        (fn req =
+            E.encode 0
+                (E.object
+                    [ ("generation", E.int req.generation)
+                    , ("id", E.string req.id)
+                    ]
+                )
+        )
+        (D.parse editDraftDecoder)
+
+
+editSaveCmd : Command { generation : Int, id : Str, title : Str, author : Str, series : Str, seriesIndex : Str } CopyOutcome
+editSaveCmd =
+    Command.define
+        "books.edit.save"
+        (fn req =
+            E.encode 0
+                (E.object
+                    [ ("generation", E.int req.generation)
+                    , ("id", E.string req.id)
+                    , ("title", E.string req.title)
+                    , ("author", E.string req.author)
+                    , ("series", E.string req.series)
+                    , ("seriesIndex", E.string req.seriesIndex)
+                    ]
+                )
+        )
         (D.parse copyOutcomeDecoder)
 
 
@@ -614,6 +695,33 @@ removeProgressDecoder =
     D.map (fn txt = { text = txt }) (D.field "text" D.string)
 
 
+editDraftDecoder : D.Decoder EditDraft
+editDraftDecoder =
+    D.map4
+        (fn gen bid tit auth =
+            { generation = gen, bookId = bid, title = tit, author = auth }
+        )
+        (D.field "generation" D.int)
+        (D.field "bookId" D.string)
+        (D.field "title" D.string)
+        (D.field "author" D.string)
+        |> D.andThen
+            (fn d1 =
+                D.map2
+                    (fn ser idx =
+                        { generation = d1.generation
+                        , bookId = d1.bookId
+                        , title = d1.title
+                        , author = d1.author
+                        , series = ser
+                        , seriesIndex = idx
+                        }
+                    )
+                    (D.field "series" D.string)
+                    (D.field "seriesIndex" D.string)
+            )
+
+
 errorText : Command.Error -> Str
 errorText err =
     case err of
@@ -638,6 +746,11 @@ type Msg
     | GotCopy (Command.Update CopyProgress CopyOutcome)
     | GotCopies (Result CopiesInfo Command.Error)
     | GotRemove (Command.Update RemoveProgress CopyOutcome)
+    | GotEditDraft (Result EditDraft Command.Error)
+    | GotEditSaved (Result CopyOutcome Command.Error)
+    | EditChanged Int Str
+    | FocusEditField Int
+    | SaveEdit
     | Searched Str
     | LeftSearch
     | Tick Int
@@ -951,6 +1064,101 @@ update msg model =
             else
                 (next, Cmd.none)
 
+        GotEditDraft (Ok draft) ->
+            case model.overlay of
+                EditOverlay _ ->
+                    form =
+                        { generation = draft.generation
+                        , bookId = draft.bookId
+                        , bookTitle = draft.title
+                        , title = draft.title
+                        , author = draft.author
+                        , series = draft.series
+                        , seriesIndex = draft.seriesIndex
+                        , message = ""
+                        , saving = False
+                        }
+
+                    ( { model | overlay = EditOverlay EditOpen, edit = form }
+                    , Cmd.focus "edit-title"
+                    )
+
+                _ ->
+                    (model, Cmd.none)
+
+        GotEditDraft (Err err) ->
+            case model.overlay of
+                EditOverlay _ ->
+                    ( { model | overlay = EditOverlay (EditFailed (errorText err)) }
+                    , Cmd.none
+                    )
+
+                _ ->
+                    (model, Cmd.none)
+
+        GotEditSaved (Ok rep) ->
+            next =
+                { model
+                    | busy = NotBusy
+                    , pendingOutcome = Just rep.summary
+                }
+
+            if next.pendingQuit then
+                ({ next | overlay = NoOverlay, status = rep.summary }, Cmd.quit)
+
+            else
+                startRefresh "${rep.summary} Refreshing the list…" next
+
+        GotEditSaved (Err err) ->
+            why =
+                errorText err
+
+            form =
+                model.edit
+
+            next =
+                { model
+                    | busy = NotBusy
+                    , edit = { form | saving = False, message = why }
+                    , status = "Error: ${why}"
+                }
+
+            if next.pendingQuit then
+                (next, Cmd.quit)
+
+            else
+                (next, Cmd.none)
+
+        EditChanged idx val ->
+            case model.overlay of
+                EditOverlay EditOpen ->
+                    if model.edit.saving then
+                        (model, Cmd.none)
+
+                    else
+                        ( { model | edit = setEditField idx val model.edit }
+                        , Cmd.none
+                        )
+
+                _ ->
+                    (model, Cmd.none)
+
+        FocusEditField idx ->
+            case model.overlay of
+                EditOverlay EditOpen ->
+                    (model, Cmd.focus (editFieldId idx))
+
+                _ ->
+                    (model, Cmd.none)
+
+        SaveEdit ->
+            case model.overlay of
+                EditOverlay EditOpen ->
+                    saveEditForm model
+
+                _ ->
+                    (model, Cmd.none)
+
         Searched q ->
             ({ model | query = q, selected = 0 }, Cmd.none)
 
@@ -973,7 +1181,16 @@ update msg model =
             )
 
         CloseOverlay ->
-            ({ model | overlay = NoOverlay }, Cmd.none)
+            case model.overlay of
+                EditOverlay EditOpen ->
+                    if model.edit.saving then
+                        (model, Cmd.none)
+
+                    else
+                        ({ model | overlay = NoOverlay }, Cmd.blur)
+
+                _ ->
+                    ({ model | overlay = NoOverlay }, Cmd.blur)
 
         Pressed key ->
             onKey key model
@@ -1013,8 +1230,169 @@ onKey key model =
                 CopiesOverlay state ->
                     copiesKey key state model
 
+                EditOverlay state ->
+                    editKey key state model
+
                 NoOverlay ->
                     listKey key model
+
+
+editKey : Tui.Key -> EditDialogState -> Model -> (Model, Cmd Msg)
+editKey key state model =
+    case state of
+        EditLoading ->
+            case key of
+                Esc ->
+                    ({ model | overlay = NoOverlay }, Cmd.blur)
+
+                Char "q" ->
+                    ({ model | overlay = NoOverlay }, Cmd.blur)
+
+                _ ->
+                    (model, Cmd.none)
+
+        EditFailed _ ->
+            case key of
+                Esc ->
+                    ({ model | overlay = NoOverlay }, Cmd.blur)
+
+                Char "q" ->
+                    ({ model | overlay = NoOverlay }, Cmd.blur)
+
+                _ ->
+                    (model, Cmd.none)
+
+        EditOpen ->
+            if model.edit.saving then
+                (model, Cmd.none)
+
+            else
+                case key of
+                    Esc ->
+                        ({ model | overlay = NoOverlay }, Cmd.blur)
+
+                    Ctrl "s" ->
+                        saveEditForm model
+
+                    _ ->
+                        (model, Cmd.none)
+
+
+editFieldKey : Int -> Tui.Key -> Maybe Msg
+editFieldKey idx key =
+    case key of
+        Ctrl "s" ->
+            Just SaveEdit
+
+        Ctrl "u" ->
+            Just (EditChanged idx "")
+
+        Esc ->
+            Just CloseOverlay
+
+        Enter ->
+            Just (FocusEditField (modBy 6 (idx + 1)))
+
+        Down ->
+            Just (FocusEditField (modBy 6 (idx + 1)))
+
+        Up ->
+            Just (FocusEditField (modBy 6 (idx + 5)))
+
+        _ ->
+            Nothing
+
+
+editButtonKey : Int -> Tui.Key -> Maybe Msg
+editButtonKey idx key =
+    case key of
+        Ctrl "s" ->
+            Just SaveEdit
+
+        Esc ->
+            Just CloseOverlay
+
+        Down ->
+            Just (FocusEditField (modBy 6 (idx + 1)))
+
+        Up ->
+            Just (FocusEditField (modBy 6 (idx + 5)))
+
+        _ ->
+            Nothing
+
+
+editFieldId : Int -> Str
+editFieldId idx =
+    case idx of
+        0 ->
+            "edit-title"
+
+        1 ->
+            "edit-author"
+
+        2 ->
+            "edit-series"
+
+        3 ->
+            "edit-index"
+
+        4 ->
+            "edit-save"
+
+        _ ->
+            "edit-cancel"
+
+
+setEditField : Int -> Str -> EditForm -> EditForm
+setEditField idx val form =
+    case idx of
+        0 ->
+            { form | title = val, message = "" }
+
+        1 ->
+            { form | author = val, message = "" }
+
+        2 ->
+            { form | series = val, message = "" }
+
+        3 ->
+            { form | seriesIndex = val, message = "" }
+
+        _ ->
+            form
+
+
+saveEditForm : Model -> (Model, Cmd Msg)
+saveEditForm model =
+    form =
+        model.edit
+
+    if form.saving then
+        (model, Cmd.none)
+
+    else if String.trim form.title == "" then
+        ( { model | edit = { form | message = "A book needs a title." } }
+        , Cmd.focus "edit-title"
+        )
+
+    else
+        req =
+            { generation = form.generation
+            , id = form.bookId
+            , title = form.title
+            , author = form.author
+            , series = form.series
+            , seriesIndex = form.seriesIndex
+            }
+
+        ( { model
+            | busy = Editing
+            , edit = { form | saving = True, message = "" }
+            , status = "Correcting metadata…"
+            }
+        , Command.run editSaveCmd req GotEditSaved
+        )
 
 
 copyKey : Tui.Key -> CopyDialogState -> Model -> (Model, Cmd Msg)
@@ -1401,6 +1779,35 @@ listKey key model =
                                 , id = bk.id
                                 }
                                 GotCopies
+                            )
+
+        Char "e" ->
+            if model.busy /= NotBusy then
+                (model, Cmd.none)
+
+            else
+                case highlighted model of
+                    Nothing ->
+                        (model, Cmd.none)
+
+                    Just bk ->
+                        if bk.kind == "ACSM" then
+                            ( { model | status = "Only a book's own metadata can be corrected." }
+                            , Cmd.none
+                            )
+
+                        else if model.reading == Loading then
+                            ( { model | status = "Wait for discovery to finish before editing metadata." }
+                            , Cmd.none
+                            )
+
+                        else
+                            ( { model | overlay = EditOverlay EditLoading }
+                            , Command.run editOpenCmd
+                                { generation = model.generation
+                                , id = bk.id
+                                }
+                                GotEditDraft
                             )
 
         Char "/" ->
@@ -1839,6 +2246,9 @@ view model =
             CopiesOverlay csState ->
                 [Element.inFront (copiesDialog csState)]
 
+            EditOverlay eState ->
+                [Element.inFront (editDialog eState model.edit)]
+
     visible =
         shown model
 
@@ -1936,20 +2346,20 @@ toolbarView model visible =
                 ""
 
             else
-                " · matching ${model.query}"
+                "· matching ${model.query}  "
 
         markedPart =
             if List.isEmpty model.marked then
                 Element.none
 
             else
-                Element.el [Font.color green] (Element.text "  ✓ ${String.fromInt (List.length model.marked)} marked")
+                Element.el [Font.color green] (Element.text "✓ ${String.fromInt (List.length model.marked)} marked")
 
-        Element.row [Element.width Element.fill]
+        Element.row [Element.width Element.fill, Element.spacing 8]
             [ Element.el
                 [Font.bold]
                 (Element.text (filterLabel model.activeFilter))
-            , Element.text "${queryPart}  ${String.fromInt (List.length visible)} of ${String.fromInt (List.length model.books)}${sortLabel model.sort}"
+            , Element.text "${queryPart}${String.fromInt (List.length visible)} of ${String.fromInt (List.length model.books)}${sortLabel model.sort}"
             , markedPart
             ]
 
@@ -2204,6 +2614,9 @@ hintsView model =
             CopiesOverlay _ ->
                 "1-9 delete a copy   esc close"
 
+            EditOverlay _ ->
+                "tab/↑/↓ move   ctrl+u clear   ctrl+s save   esc discard"
+
             NoOverlay ->
                 case model.busy of
                     Copying _ ->
@@ -2212,8 +2625,11 @@ hintsView model =
                     Removing ->
                         "q quit when finished"
 
+                    Editing ->
+                        "q quit when finished"
+
                     NotBusy ->
-                        "? help   enter copy   space mark   / search   f filter   s sort   r refresh   d copies   h history   q quit"
+                        "? help   enter copy   space mark   / search   f filter   s sort   e edit   r refresh   d copies   h history   q quit"
 
     Element.el [Element.width Element.fill, Font.color cyan] (Element.text line)
 
@@ -2272,6 +2688,7 @@ isSuccessStatus text =
     String.contains "verified" text
         || String.startsWith "Deleted " text
         || String.startsWith "Imported " text
+        || String.startsWith "Saved " text
 
 
 progressBar : Int -> Int -> Element Msg
@@ -2686,6 +3103,109 @@ historyDialog state =
         body
 
 
+editDialog : EditDialogState -> EditForm -> Element Msg
+editDialog state form =
+    case state of
+        EditLoading ->
+            Element.column
+                [ Element.centerX
+                , Element.centerY
+                , Element.width (Element.maximum 576 Element.fill)
+                , Border.width 1
+                , Border.title " Correct "
+                , Background.color panelBg
+                , Element.paddingXY 8 0
+                ]
+                [Element.text "Loading book metadata…"]
+
+        EditFailed why ->
+            Element.column
+                [ Element.centerX
+                , Element.centerY
+                , Element.width (Element.maximum 576 Element.fill)
+                , Border.width 1
+                , Border.title " Correct "
+                , Background.color panelBg
+                , Element.paddingXY 8 0
+                ]
+                [ Element.el [Font.color red] (Element.text why)
+                , Element.text "esc close"
+                ]
+
+        EditOpen ->
+            statusText =
+                if form.saving then
+                    "Saving… the book is written to the import folder once this finishes"
+
+                else if form.message /= "" then
+                    form.message
+
+                else
+                    "Saves a corrected copy in the import folder; the original is left unchanged."
+
+            statusColor =
+                if form.message /= "" && not form.saving then
+                    red
+
+                else
+                    panelMuted
+
+            Element.column
+                [ Element.centerX
+                , Element.centerY
+                , Element.width (Element.maximum 608 Element.fill)
+                , Border.width 1
+                , Border.title " Correct · ${form.bookTitle} "
+                , Background.color panelBg
+                , Element.paddingXY 8 0
+                ]
+                [ editInput "edit-title" 0 "Title     " "Book title" form.title
+                , editInput
+                    "edit-author"
+                    1
+                    "Author    "
+                    "Author name"
+                    form.author
+                , editInput "edit-series" 2 "Series    " "Series name (optional)" form.series
+                , editInput "edit-index" 3 "Position  " "Number in series (optional)" form.seriesIndex
+                , Element.text " "
+                , Element.el [Font.color statusColor] (Element.text statusText)
+                , Element.row [Element.spacing 16]
+                    [ Input.button
+                        [ Element.id "edit-save"
+                        , Border.width 1
+                        , Events.onKey (editButtonKey 4)
+                        ]
+                        { onPress = Just SaveEdit
+                        , label = Element.text " Save and rescan "
+                        }
+                    , Input.button
+                        [ Element.id "edit-cancel"
+                        , Border.width 1
+                        , Events.onKey (editButtonKey 5)
+                        ]
+                        { onPress = Just CloseOverlay
+                        , label = Element.text " Cancel "
+                        }
+                    ]
+                , Element.el [Font.color cyan] (Element.text "Tab/↑/↓ move · Ctrl+U clear · Ctrl+S save · Esc discard")
+                ]
+
+
+editInput : Str -> Int -> Str -> Str -> Str -> Element Msg
+editInput fieldId idx lbl placeholder value =
+    Input.text
+        [ Element.id fieldId
+        , Element.width Element.fill
+        , Events.onKey (editFieldKey idx)
+        ]
+        { onChange = fn v = EditChanged idx v
+        , text = value
+        , placeholder = Just (Input.placeholder [] (Element.text placeholder))
+        , label = Input.labelLeft [] (Element.el [Font.bold] (Element.text lbl))
+        }
+
+
 helpLines : List Str
 helpLines =
     [ "Navigate: arrows or j/k; Home/End; Page Up/Down"
@@ -2696,6 +3216,7 @@ helpLines =
     , "            author: title: series: search one field on its own"
     , "f           Open filters; arrows + Enter or 1-6 select"
     , "s           Sort by title, then author, then series (ascending)"
+    , "e           Correct a local EPUB's title, author or series"
     , "d           Inspect copies; 1-9 asks to delete one; y confirms"
     , "h           What was copied lately, and whether it arrived"
     , "r           Refresh connected locations"
