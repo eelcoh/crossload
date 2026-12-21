@@ -40,7 +40,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Install Zig
-        uses: xyzzylabs/setup-zig@09d85d9dbb73308882e7a26e61a8f706eed40df1
+        uses: xyzzylabs/setup-zig@4bad1a72fe291648b03d4c09da3647ebd408641c
         with:
           version: ${{ steps.zig-version.outputs.version }}
           use-cache: false

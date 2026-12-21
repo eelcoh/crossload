@@ -1,12 +1,12 @@
-//! Parity tests for crossload's punk-lang read-only catalog TUI (`ui/src/Main.punk`), driven
-//! on ambit's deterministic `Sim` terminal against simulated `Library` and `history::Record`.
+//! Parity tests for crossload's punk-lang TUI (`ui/src/Main.punk`), driven on ambit's
+//! deterministic `Sim` terminal against simulated `Library` and `history::Record`.
 
 use std::io::{Cursor, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
-use ambit_caps_dir::RelPath;
+use ambit_caps_dir::{Dir, RelPath};
 use ambit_caps_sim::SimDir;
 use ambit_tui::KeyCode;
 use ambit_tui_sim::{Sim, SimClock};
@@ -18,7 +18,8 @@ use crossload_adobe::SimAdept;
 use crossload_kobo::SimKobo;
 use crossload_punk_host::{CatalogHost, init};
 use crossload_ui::{Commands, WithCommands};
-use punk_tui::{App, Cancel};
+use lopdf::{Document, Object, Stream, dictionary};
+use punk_tui::{App, Cancel, Job};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -61,12 +62,47 @@ fn epub(title: &str, author: &str) -> Vec<u8> {
     epub_with_series(title, author, None)
 }
 
+/// Builds a one-page two-column PDF that crossload classifies as `Verdict::Poor(_)`.
+fn poor_pdf() -> Vec<u8> {
+    const LINE: &str = "(the quick brown fox jumps over a lazy dog) Tj";
+    let content = format!(
+        "BT /F1 1 Tf 11 0 0 11 50 700 Tm {LINE} 0 -1.2 TD {LINE} 0 -1.2 TD {LINE} \
+         20 40 TD {LINE} 0 -1.2 TD {LINE} 0 -1.2 TD {LINE} ET"
+    );
+    let mut document = Document::with_version("1.5");
+    let pages_id = document.new_object_id();
+    let contents = document.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+    let page_id = document.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "Contents" => contents,
+        "MediaBox" => vec![0.into(), 0.into(), 510.into(), 800.into()],
+    });
+    document.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }),
+    );
+    let catalog = document.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    document.trailer.set("Root", catalog);
+    let mut out = Vec::new();
+    document.save_to(&mut out).unwrap();
+    out
+}
+
 struct Fixture {
     books: SimDir,
     import: SimDir,
     card: SimDir,
     kobo_dir: SimDir,
     state: SimDir,
+    adept: SimAdept,
     clock: SimClock,
 }
 
@@ -78,13 +114,17 @@ impl Fixture {
             card: SimDir::new(),
             kobo_dir: SimDir::new(),
             state: SimDir::new(),
+            adept: SimAdept::new(),
             clock: SimClock::at(UNIX_EPOCH),
         }
     }
 
     fn library(&self) -> Library {
         Library {
-            settings: Settings::default(),
+            settings: Settings {
+                organized: true,
+                ..Settings::default()
+            },
             books: Folder {
                 dir: Arc::new(self.books.clone()),
                 display: "/books".to_string(),
@@ -102,7 +142,7 @@ impl Fixture {
                 dir: Arc::new(self.card.clone()),
                 display: "/card".to_string(),
             })),
-            adept: Arc::new(SimAdept::new()),
+            adept: Arc::new(self.adept.clone()),
             cache: None,
             history: Some(Record {
                 dir: Arc::new(self.state.clone()),
@@ -165,7 +205,6 @@ fn scans_all_places_and_shows_pills_table_and_details() {
     assert!(screen.contains("Frank Herbert"), "{screen}");
     assert!(screen.contains("dune.epub"), "{screen}");
     assert!(!screen.contains("/books/"), "{screen}");
-    // PR 1 is strictly read-only: import folder remains empty.
     assert!(fx.import.read("Dune.epub").is_none());
 }
 
@@ -313,6 +352,18 @@ fn narrow_terminal_and_refresh_error_recovery() {
         fn history_read(&self, arg: &str, cancel: &Cancel) -> Result<String, String> {
             self.inner.history_read(arg, cancel)
         }
+        fn books_plan(&self, arg: &str, cancel: &Cancel) -> Result<String, String> {
+            self.inner.books_plan(arg, cancel)
+        }
+        fn books_copy(&self, arg: &str, job: &Job) -> Result<String, String> {
+            self.inner.books_copy(arg, job)
+        }
+        fn books_copies(&self, arg: &str, cancel: &Cancel) -> Result<String, String> {
+            self.inner.books_copies(arg, cancel)
+        }
+        fn books_remove(&self, arg: &str, job: &Job) -> Result<String, String> {
+            self.inner.books_remove(arg, job)
+        }
     }
     let host = FlakyHost {
         fail: AtomicBool::new(true),
@@ -402,4 +453,315 @@ fn huge_series_and_path_stay_bounded_without_leaking_raw_paths() {
     assert!(screen.contains("Long Series Book"), "{screen}");
     assert!(screen.contains("sub/huge.epub"), "{screen}");
     assert!(!screen.contains("/books/"), "{screen}");
+}
+
+#[test]
+fn copies_single_book_to_card_verifies_and_records_history() {
+    let fx = Fixture::new();
+    fx.books.file("dune.epub", epub("Dune", "Frank Herbert"));
+    let mut sim = fx.start(90, 24);
+    assert!(sim.screen().contains("Dune"));
+
+    sim.key(KeyCode::Enter).key('3');
+    let screen = sim.screen();
+    assert!(
+        screen.contains("Copied to /card/Frank Herbert/Dune.epub (verified)"),
+        "{screen}"
+    );
+    assert!(screen.contains("CrossPoint 1"), "{screen}");
+    assert!(fx.card.read("Frank Herbert/Dune.epub").is_some());
+
+    let history = String::from_utf8(fx.state.read(history::FILE).unwrap()).unwrap();
+    assert!(history.contains("\"title\":\"Dune\""), "{history}");
+    assert!(history.contains("\"ok\":true"), "{history}");
+}
+
+#[test]
+fn copies_marked_books_serially_to_card() {
+    let fx = Fixture::new();
+    for (title, author) in [("A", "One"), ("B", "Two"), ("C", "Three")] {
+        fx.books.file(&format!("{title}.epub"), epub(title, author));
+    }
+    let mut sim = fx.start(90, 24);
+    sim.key('a').key(KeyCode::Enter).key('3');
+    let screen = sim.screen();
+    assert!(
+        screen.contains("Copied 3 of 3 books to CrossPoint"),
+        "{screen}"
+    );
+    assert!(!screen.contains("marked"), "{screen}");
+    for (title, author) in [("A", "One"), ("B", "Two"), ("C", "Three")] {
+        assert!(fx.card.read(&format!("{author}/{title}.epub")).is_some());
+    }
+    let history = String::from_utf8(fx.state.read(history::FILE).unwrap()).unwrap();
+    let order: Vec<_> = history
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["title"].clone())
+        .collect();
+    assert_eq!(order, ["A", "B", "C"]);
+}
+
+#[test]
+fn full_card_shows_free_space_and_refuses_copy() {
+    let fx = Fixture::new();
+    fx.books.file("dune.epub", epub("Dune", "Frank Herbert"));
+    fx.card.space(10);
+    let mut sim = fx.start(90, 24);
+
+    sim.key(KeyCode::Enter);
+    let screen = sim.screen();
+    assert!(screen.contains("10 B free"), "{screen}");
+
+    sim.key('3');
+    let screen = sim.screen();
+    assert!(screen.contains("Not enough free space"), "{screen}");
+    assert!(fx.card.read("Frank Herbert/Dune.epub").is_none());
+}
+
+#[test]
+fn poor_pdf_asks_before_converting_and_respects_refusal_and_yes() {
+    let fx = Fixture::new();
+    let pdf_bytes = poor_pdf();
+    fx.books.file("columns.pdf", pdf_bytes.clone());
+
+    // Direct host-side check: books.copy refuses unconfirmed poor PDF.
+    let host = CatalogHost::new(fx.library());
+    let cancel = Cancel::default();
+    let refresh: serde_json::Value =
+        serde_json::from_str(&host.catalog_refresh("{}", &cancel).unwrap()).unwrap();
+    let generation = refresh["generation"].as_u64().unwrap();
+    let page: serde_json::Value = serde_json::from_str(
+        &host
+            .catalog_page(
+                &serde_json::json!({ "generation": generation, "from": 0 }).to_string(),
+                &cancel,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    let pdf_id = page["books"][0]["id"].as_str().unwrap();
+    let unconfirmed_req = serde_json::json!({
+        "generation": generation,
+        "ids": [pdf_id],
+        "target": "crossPoint",
+        "confirmPoor": false,
+    })
+    .to_string();
+    let refused = host.books_copy(&unconfirmed_req, &Job::new(&cancel, &|_| {}));
+    assert!(
+        refused.is_err(),
+        "host must refuse unconfirmed poor PDF copy"
+    );
+
+    let mut sim = fx.start(120, 24);
+    sim.key(KeyCode::Enter);
+    assert!(sim.screen().contains("converts poorly"), "{}", sim.screen());
+
+    sim.key('3');
+    assert!(sim.screen().contains("Convert?"), "{}", sim.screen());
+
+    // Cancelling writes nothing.
+    sim.key(KeyCode::Esc);
+    assert!(!sim.screen().contains("Convert?"), "{}", sim.screen());
+    assert!(
+        fx.card.list(&RelPath::root()).unwrap().is_empty(),
+        "nothing written after Esc"
+    );
+
+    // Confirming with 'y' converts and copies EPUB to card while keeping the PDF locally.
+    sim.key('3').key('y');
+    let screen = sim.screen();
+    assert!(screen.contains("verified"), "{screen}");
+    assert_eq!(fx.books.read("columns.pdf").unwrap(), pdf_bytes);
+    let on_card = fx.card.list(&RelPath::root()).unwrap();
+    assert!(!on_card.is_empty(), "expected converted EPUB on card");
+}
+
+#[test]
+fn acsm_request_is_listed_and_fulfilled_into_import_folder() {
+    let fx = Fixture::new();
+    let acsm_bytes = b"<fulfillmentToken xmlns='http://ns.adobe.com/adept'/>".to_vec();
+    fx.books.file("loan.acsm", acsm_bytes.clone());
+    fx.adept
+        .activated()
+        .book(&acsm_bytes, &epub("Borrowed", "Lender"));
+
+    let mut sim = fx.start(90, 24);
+    assert!(sim.screen().contains("loan.acsm"), "{}", sim.screen());
+
+    // Deleting an ACSM request is refused cleanly.
+    sim.key('d');
+    assert!(
+        sim.screen()
+            .contains("An import request has no copies to delete."),
+        "{}",
+        sim.screen()
+    );
+
+    // Fulfilling imports into import/ and archives beside the request.
+    sim.key(KeyCode::End).key(KeyCode::Enter).key('1');
+    let screen = sim.screen();
+    assert!(screen.contains("Imported"), "{screen}");
+    assert_eq!(fx.adept.fulfilled(), std::slice::from_ref(&acsm_bytes));
+    let imported = fx.import.list(&RelPath::root()).unwrap();
+    assert_eq!(imported.len(), 1);
+    assert!(
+        imported[0].name.starts_with("Borrowed ["),
+        "{}",
+        imported[0].name
+    );
+    assert_eq!(fx.books.read("loan.acsm").unwrap(), acsm_bytes);
+    assert_eq!(fx.books.read("archive/loan.acsm").unwrap(), acsm_bytes);
+    // Auto-refresh drops the spent ACSM request.
+    assert!(!screen.contains("loan.acsm"), "{screen}");
+}
+
+#[test]
+fn only_card_copy_can_be_deleted_and_only_after_y() {
+    // Part 1: sole copy on card cannot be deleted.
+    let solo = Fixture::new();
+    solo.card
+        .file("Author/Only.epub", epub("Only Copy", "Author"));
+    let mut sim = solo.start(90, 24);
+    sim.key('d');
+    assert!(sim.screen().contains("only copy"), "{}", sim.screen());
+    sim.key('1');
+    assert!(
+        sim.screen().contains("This is the only copy"),
+        "{}",
+        sim.screen()
+    );
+    assert!(solo.card.read("Author/Only.epub").is_some());
+
+    // Part 2: Local + Card copies.
+    let fx = Fixture::new();
+    let book_bytes = epub("Book", "Author");
+    fx.books.file("book.epub", book_bytes.clone());
+    fx.card.file("Author/Book.epub", book_bytes);
+
+    // Host-side check: books.copies never leaks raw roots, and books.remove rejects non-card/stale.
+    let host = CatalogHost::new(fx.library());
+    let cancel = Cancel::default();
+    let refresh: serde_json::Value =
+        serde_json::from_str(&host.catalog_refresh("{}", &cancel).unwrap()).unwrap();
+    let generation = refresh["generation"].as_u64().unwrap();
+    let page: serde_json::Value = serde_json::from_str(
+        &host
+            .catalog_page(
+                &serde_json::json!({ "generation": generation, "from": 0 }).to_string(),
+                &cancel,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    let book_id = page["books"][0]["id"].as_str().unwrap();
+    let copies_json = host
+        .books_copies(
+            &serde_json::json!({ "generation": generation, "id": book_id }).to_string(),
+            &cancel,
+        )
+        .unwrap();
+    assert!(!copies_json.contains("/books"), "{copies_json}");
+    assert!(!copies_json.contains("/card"), "{copies_json}");
+    let copies: serde_json::Value = serde_json::from_str(&copies_json).unwrap();
+    let local_copy_id = copies["copies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["place"].as_str() == Some("Local"))
+        .unwrap()["copyId"]
+        .as_str()
+        .unwrap();
+    let card_copy_id = copies["copies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["place"].as_str() == Some("CrossPoint"))
+        .unwrap()["copyId"]
+        .as_str()
+        .unwrap();
+    let noop_job = Job::new(&cancel, &|_| {});
+    assert!(
+        host.books_remove(
+            &serde_json::json!({
+                "generation": generation,
+                "id": book_id,
+                "copyId": local_copy_id,
+            })
+            .to_string(),
+            &noop_job,
+        )
+        .is_err(),
+        "host must refuse deleting Local copy"
+    );
+    assert!(
+        host.books_remove(
+            &serde_json::json!({
+                "generation": generation + 99,
+                "id": book_id,
+                "copyId": card_copy_id,
+            })
+            .to_string(),
+            &noop_job,
+        )
+        .is_err(),
+        "host must refuse stale generation"
+    );
+
+    // Sim UI checks.
+    let mut sim = fx.start(90, 24);
+    sim.key('d');
+    assert!(sim.screen().contains("add only"), "{}", sim.screen());
+
+    // Local copy is index 1 (key '1') or CrossPoint is index 2 depending on copy order.
+    let local_key = copies["copies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|c| c["place"].as_str() == Some("Local"))
+        .unwrap()
+        + 1;
+    let card_key = copies["copies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|c| c["place"].as_str() == Some("CrossPoint"))
+        .unwrap()
+        + 1;
+    let local_ch = char::from_digit(local_key as u32, 10).unwrap();
+    let card_ch = char::from_digit(card_key as u32, 10).unwrap();
+
+    sim.key(local_ch);
+    assert!(
+        sim.screen().contains("only adds books to Local"),
+        "{}",
+        sim.screen()
+    );
+    assert!(fx.books.read("book.epub").is_some());
+
+    // Selecting card copy asks for confirmation; 'n' refuses and deletes nothing.
+    sim.key(card_ch);
+    assert!(
+        sim.screen().contains("Delete this CrossPoint copy?"),
+        "{}",
+        sim.screen()
+    );
+    assert!(fx.card.read("Author/Book.epub").is_some());
+    sim.key('n');
+    assert!(
+        sim.screen().contains("Nothing was deleted."),
+        "{}",
+        sim.screen()
+    );
+    assert!(fx.card.read("Author/Book.epub").is_some());
+
+    // Only 'y' deletes the card copy, leaving the local copy untouched.
+    sim.key(card_ch).key('y');
+    let screen = sim.screen();
+    assert!(
+        screen.contains("Deleted /Author/Book.epub from the reader's card"),
+        "{screen}"
+    );
+    assert!(fx.card.read("Author/Book.epub").is_none());
+    assert!(fx.books.read("book.epub").is_some());
 }

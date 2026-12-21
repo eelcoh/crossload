@@ -15,23 +15,32 @@ import Json.Decode as D
 import Json.Encode as E
 
 
-{-| Crossload's read-only catalog screen and its help, filter, and history
-overlays, ported to punk-lang (`platform "tui"`, ADR 0027 & ADR 0028).
+{-| Crossload's catalog, copy, ACSM fulfilment, and card-delete terminal
+interface, ported to punk-lang (`platform "tui"`, ADR 0027 & ADR 0028).
 
 Host commands (`ui/punk.toml`):
 
-- `catalog.refresh`: takes a fresh read-only snapshot across the wired places
+- `catalog.refresh` (serial): takes a fresh snapshot across the wired places
   (Local, Kobo, CrossPoint) and returns its generation ID and place pills.
-- `catalog.page`: returns one page of books (`from`, `generation`) with opaque
-  IDs (`id`), keeping every reply well under the 64 KiB cap.
-- `history.read`: returns recent copy records (newest first) for the history
-  overlay.
+- `catalog.page`: returns one page of entries (`from`, `generation`) with
+  opaque IDs (`bN` books, `aN` ACSM requests), keeping replies under 64 KiB.
+- `history.read`: returns recent copy records (newest first).
+- `books.plan`: evaluates destination eligibility and free space for selected
+  IDs before opening the copy dialog.
+- `books.copy` (job, serial): copies selected books or fulfils an ACSM request
+  one at a time, streaming progress and supporting cancellation between books.
+- `books.copies`: lists up to 9 copies of one book with opaque `cN` IDs and
+  card-only deletion eligibility.
+- `books.remove` (job, serial): deletes a confirmed mounted reader card copy
+  after host-side safety checks and SHA-256 verification.
 
 Keys: arrows or `j`/`k`, `Home`/`End`, `Page Up`/`Page Down` navigate;
+`Enter` chooses a copy destination; `d` inspects copies / deletes a card copy;
 `Space` marks/unmarks; `a` marks or clears all shown; `s` cycles sort (title,
 author, series); `/` searches (`author:`, `title:`, `series:`); `f` opens the
 filter menu (`1`-`6`, arrows + Enter); `h` opens copy history; `?` opens
-scrollable help; `r` refreshes; `q`/`Esc`/`Ctrl+C` quit.
+scrollable help; `r` refreshes; `Esc` stops a running copy or quits;
+`q`/`Ctrl+C` quit (waiting for active work to finish).
 -}
 
 main =
@@ -98,10 +107,81 @@ type alias PageReply =
     }
 
 
+type alias DestinationInfo =
+    { key : Str
+    , place : Str
+    , label : Str
+    , status : Str
+    , hint : Str
+    , reason : Str
+    , roomLabel : Str
+    , roomShort : Bool
+    }
+
+
+type alias CopyPlan =
+    { generation : Int
+    , ids : List Str
+    , title : Str
+    , header : Str
+    , destinations : List DestinationInfo
+    }
+
+
+type alias CopyAsk =
+    { place : Str
+    , label : Str
+    , reason : Str
+    }
+
+
+type alias CopyProgress =
+    { done : Int
+    , total : Int
+    , text : Str
+    }
+
+
+type alias CopyOutcome =
+    { summary : Str
+    }
+
+
+type alias CopyInfo =
+    { copyId : Str
+    , place : Str
+    , sizeLabel : Str
+    , state : Str
+    , pathLabel : Str
+    , canDelete : Bool
+    , blockShort : Str
+    , blockReason : Str
+    }
+
+
+type alias CopiesInfo =
+    { generation : Int
+    , bookId : Str
+    , title : Str
+    , copies : List CopyInfo
+    }
+
+
+type alias RemoveProgress =
+    { text : Str
+    }
+
+
 type Reading
     = Loading
     | Ready
     | Broken Str
+
+
+type BusyState
+    = NotBusy
+    | Copying { done : Int, total : Int }
+    | Removing
 
 
 type Sort
@@ -125,11 +205,25 @@ type HistoryState
     | HistoryFailed Str
 
 
+type CopyDialogState
+    = CopyLoading
+    | CopyFailed Str
+    | CopyReady CopyPlan (Maybe CopyAsk)
+
+
+type CopiesDialogState
+    = CopiesLoading
+    | CopiesFailed Str
+    | CopiesReady CopiesInfo (Maybe CopyInfo)
+
+
 type Overlay
     = NoOverlay
     | HelpOverlay Int
     | FilterOverlay Int
     | HistoryOverlay HistoryState
+    | CopyOverlay CopyDialogState
+    | CopiesOverlay CopiesDialogState
 
 
 type alias Model =
@@ -137,6 +231,10 @@ type alias Model =
     , places : PlaceStatuses
     , generation : Int
     , reading : Reading
+    , busy : BusyState
+    , pendingOutcome : Maybe Str
+    , pendingRefresh : Bool
+    , pendingQuit : Bool
     , sort : Sort
     , activeFilter : Filter
     , query : Str
@@ -165,6 +263,10 @@ init =
         , places = emptyPlaces
         , generation = 0
         , reading = Loading
+        , busy = NotBusy
+        , pendingOutcome = Nothing
+        , pendingRefresh = False
+        , pendingQuit = False
         , sort = ByTitle
         , activeFilter = AllBooks
         , query = ""
@@ -210,6 +312,71 @@ historyCmd =
         "history.read"
         (fn _ = "{}")
         (D.parse (D.field "entries" (D.list historyDecoder)))
+
+
+copyPlanCmd : Command { generation : Int, ids : List Str } CopyPlan
+copyPlanCmd =
+    Command.define
+        "books.plan"
+        (fn req =
+            E.encode 0
+                (E.object
+                    [ ("generation", E.int req.generation)
+                    , ("ids", E.list E.string req.ids)
+                    ]
+                )
+        )
+        (D.parse copyPlanDecoder)
+
+
+copyJob : Command.Job { generation : Int, ids : List Str, target : Str, confirmPoor : Bool } CopyProgress CopyOutcome
+copyJob =
+    Command.job
+        "books.copy"
+        (fn req =
+            E.encode 0
+                (E.object
+                    [ ("generation", E.int req.generation)
+                    , ("ids", E.list E.string req.ids)
+                    , ("target", E.string req.target)
+                    , ("confirmPoor", E.bool req.confirmPoor)
+                    ]
+                )
+        )
+        (D.parse copyProgressDecoder)
+        (D.parse copyOutcomeDecoder)
+
+
+copiesCmd : Command { generation : Int, id : Str } CopiesInfo
+copiesCmd =
+    Command.define
+        "books.copies"
+        (fn req =
+            E.encode 0
+                (E.object
+                    [ ("generation", E.int req.generation)
+                    , ("id", E.string req.id)
+                    ]
+                )
+        )
+        (D.parse copiesDecoder)
+
+
+removeJob : Command.Job { generation : Int, id : Str, copyId : Str } RemoveProgress CopyOutcome
+removeJob =
+    Command.job
+        "books.remove"
+        (fn req =
+            E.encode 0
+                (E.object
+                    [ ("generation", E.int req.generation)
+                    , ("id", E.string req.id)
+                    , ("copyId", E.string req.copyId)
+                    ]
+                )
+        )
+        (D.parse removeProgressDecoder)
+        (D.parse copyOutcomeDecoder)
 
 
 placeDecoder : D.Decoder PlaceInfo
@@ -334,6 +501,119 @@ historyDecoder =
         (D.field "detail" D.string)
 
 
+destinationDecoder : D.Decoder DestinationInfo
+destinationDecoder =
+    D.map4
+        (fn key place label st =
+            { key = key, place = place, label = label, status = st }
+        )
+        (D.field "key" D.string)
+        (D.field "place" D.string)
+        (D.field "label" D.string)
+        (D.field "status" D.string)
+        |> D.andThen
+            (fn d1 =
+                D.map4
+                    (fn hnt rsn rLbl rShort =
+                        { key = d1.key
+                        , place = d1.place
+                        , label = d1.label
+                        , status = d1.status
+                        , hint = hnt
+                        , reason = rsn
+                        , roomLabel = rLbl
+                        , roomShort = rShort
+                        }
+                    )
+                    (D.field "hint" D.string)
+                    (D.field "reason" D.string)
+                    (D.field "roomLabel" D.string)
+                    (D.field "roomShort" D.bool)
+            )
+
+
+copyPlanDecoder : D.Decoder CopyPlan
+copyPlanDecoder =
+    D.map5
+        (fn gen ids tit hdr dests =
+            { generation = gen
+            , ids = ids
+            , title = tit
+            , header = hdr
+            , destinations = dests
+            }
+        )
+        (D.field "generation" D.int)
+        (D.field "ids" (D.list D.string))
+        (D.field "title" D.string)
+        (D.field "header" D.string)
+        (D.field "destinations" (D.list destinationDecoder))
+
+
+copyProgressDecoder : D.Decoder CopyProgress
+copyProgressDecoder =
+    D.map3
+        (fn dn tot txt =
+            { done = dn, total = tot, text = txt }
+        )
+        (D.field "done" D.int)
+        (D.field "total" D.int)
+        (D.field "text" D.string)
+
+
+copyOutcomeDecoder : D.Decoder CopyOutcome
+copyOutcomeDecoder =
+    D.map (fn s = { summary = s }) (D.field "summary" D.string)
+
+
+copyInfoDecoder : D.Decoder CopyInfo
+copyInfoDecoder =
+    D.map4
+        (fn cid place sz st =
+            { copyId = cid, place = place, sizeLabel = sz, state = st }
+        )
+        (D.field "copyId" D.string)
+        (D.field "place" D.string)
+        (D.field "sizeLabel" D.string)
+        (D.field "state" D.string)
+        |> D.andThen
+            (fn c1 =
+                D.map4
+                    (fn pl canDel bShort bReason =
+                        { copyId = c1.copyId
+                        , place = c1.place
+                        , sizeLabel = c1.sizeLabel
+                        , state = c1.state
+                        , pathLabel = pl
+                        , canDelete = canDel
+                        , blockShort = bShort
+                        , blockReason = bReason
+                        }
+                    )
+                    (D.field "pathLabel" D.string)
+                    (D.field "canDelete" D.bool)
+                    (D.field "blockShort" D.string)
+                    (D.field "blockReason" D.string)
+            )
+
+
+copiesDecoder : D.Decoder CopiesInfo
+copiesDecoder =
+    D.map4
+        (fn gen bid tit cps =
+            { generation = gen, bookId = bid, title = tit, copies = cps }
+        )
+        (D.field "generation" D.int)
+        (D.field "bookId" D.string)
+        (D.field "title" D.string)
+        (D.field "copies" (D.list copyInfoDecoder))
+
+
+removeProgressDecoder : D.Decoder RemoveProgress
+removeProgressDecoder =
+    D.map (fn txt = { text = txt }) (D.field "text" D.string)
+
+
 errorText : Command.Error -> Str
 errorText err =
     case err of
@@ -354,6 +634,10 @@ type Msg
     | GotRefresh (Result RefreshReply Command.Error)
     | GotPage (Result PageReply Command.Error)
     | GotHistory (Result (List HistoryEntry) Command.Error)
+    | GotCopyPlan (Result CopyPlan Command.Error)
+    | GotCopy (Command.Update CopyProgress CopyOutcome)
+    | GotCopies (Result CopiesInfo Command.Error)
+    | GotRemove (Command.Update RemoveProgress CopyOutcome)
     | Searched Str
     | LeftSearch
     | Tick Int
@@ -363,12 +647,64 @@ type Msg
 
 subscriptions : Model -> Sub Msg
 subscriptions model =
-    case model.reading of
-        Loading ->
-            Sub.batch [Sub.onKey Pressed, Clock.every 150 Tick]
+    if model.reading == Loading || model.busy /= NotBusy then
+        Sub.batch [Sub.onKey Pressed, Clock.every 150 Tick]
 
-        _ ->
-            Sub.onKey Pressed
+    else
+        Sub.onKey Pressed
+
+
+startRefresh : Str -> Model -> (Model, Cmd Msg)
+startRefresh statusText model =
+    ( { model
+        | reading = Loading
+        , pendingRefresh = False
+        , overlay = NoOverlay
+        , status = statusText
+        }
+    , Command.run refreshCmd () GotRefresh
+    )
+
+
+requestQuit : Model -> (Model, Cmd Msg)
+requestQuit model =
+    if model.busy /= NotBusy then
+        ( { model
+            | pendingQuit = True
+            , status = "Finishing current work before quitting…"
+            }
+        , Cmd.none
+        )
+
+    else
+        (model, Cmd.quit)
+
+
+finishLoading : Model -> (Model, Cmd Msg)
+finishLoading model =
+    doneStatus =
+        case model.pendingOutcome of
+            Just msg ->
+                msg
+
+            Nothing ->
+                "Library ready. Enter chooses a copy destination; r refreshes locations."
+
+    next =
+        { model
+            | reading = Ready
+            , pendingOutcome = Nothing
+            , status = doneStatus
+        }
+
+    if next.pendingQuit && next.busy == NotBusy then
+        (next, Cmd.quit)
+
+    else if next.pendingRefresh && next.busy == NotBusy then
+        startRefresh "Discovering books…" next
+
+    else
+        (next, Cmd.none)
 
 
 update : Msg -> Model -> (Model, Cmd Msg)
@@ -386,9 +722,7 @@ update msg model =
                 }
 
             if rep.total == 0 then
-                ( { next | reading = Ready, status = "Library ready." }
-                , Cmd.none
-                )
+                finishLoading next
 
             else
                 ( next
@@ -403,9 +737,18 @@ update msg model =
             why =
                 errorText err
 
-            ( { model | reading = Broken why, status = "Error: ${why}" }
-            , Cmd.none
-            )
+            next =
+                { model
+                    | reading = Broken why
+                    , pendingOutcome = Nothing
+                    , status = "Error: ${why}"
+                }
+
+            if next.pendingQuit && next.busy == NotBusy then
+                (next, Cmd.quit)
+
+            else
+                (next, Cmd.none)
 
         GotPage (Ok pg) ->
             if pg.generation /= model.generation then
@@ -436,21 +779,18 @@ update msg model =
                     )
 
                 else
-                    ( keepSelection
-                        { model
-                            | places = pg.places
-                            , reading = Ready
-                            , status = "Library ready."
-                        }
-                        sorted
-                    , Cmd.none
-                    )
+                    finishLoading
+                        (keepSelection { model | places = pg.places } sorted)
 
         GotPage (Err err) ->
             why =
                 errorText err
 
-            ( { model | reading = Broken why, status = "Error: ${why}" }
+            ( { model
+                | reading = Broken why
+                , pendingOutcome = Nothing
+                , status = "Error: ${why}"
+                }
             , Cmd.none
             )
 
@@ -473,6 +813,143 @@ update msg model =
 
                 _ ->
                     (model, Cmd.none)
+
+        GotCopyPlan (Ok plan) ->
+            case model.overlay of
+                CopyOverlay _ ->
+                    ( { model | overlay = CopyOverlay (CopyReady plan Nothing) }
+                    , Cmd.none
+                    )
+
+                _ ->
+                    (model, Cmd.none)
+
+        GotCopyPlan (Err err) ->
+            case model.overlay of
+                CopyOverlay _ ->
+                    ( { model | overlay = CopyOverlay (CopyFailed (errorText err)) }
+                    , Cmd.none
+                    )
+
+                _ ->
+                    (model, Cmd.none)
+
+        GotCopy (Progress p) ->
+            ( { model
+                | busy = Copying { done = p.done, total = p.total }
+                , status = p.text
+                }
+            , Cmd.none
+            )
+
+        GotCopy (Done (Ok rep)) ->
+            next =
+                { model
+                    | busy = NotBusy
+                    , pendingOutcome = Just rep.summary
+                }
+
+            if next.pendingQuit then
+                ({ next | status = rep.summary }, Cmd.quit)
+
+            else
+                startRefresh "${rep.summary} Refreshing the list…" next
+
+        GotCopy (Done (Err Cancelled)) ->
+            next =
+                { model
+                    | busy = NotBusy
+                    , pendingOutcome = Just "Stopped on request."
+                }
+
+            if next.pendingQuit then
+                ({ next | status = "Stopped on request." }, Cmd.quit)
+
+            else
+                startRefresh "Stopped on request. Refreshing the list…" next
+
+        GotCopy (Done (Err err)) ->
+            why =
+                errorText err
+
+            next =
+                { model | busy = NotBusy, status = "Error: ${why}" }
+
+            if next.pendingQuit then
+                (next, Cmd.quit)
+
+            else if next.pendingRefresh then
+                startRefresh "Discovering books…" next
+
+            else
+                (next, Cmd.none)
+
+        GotCopies (Ok info) ->
+            case model.overlay of
+                CopiesOverlay _ ->
+                    ( { model | overlay = CopiesOverlay (CopiesReady info Nothing) }
+                    , Cmd.none
+                    )
+
+                _ ->
+                    (model, Cmd.none)
+
+        GotCopies (Err err) ->
+            case model.overlay of
+                CopiesOverlay _ ->
+                    ( { model | overlay = CopiesOverlay (CopiesFailed (errorText err)) }
+                    , Cmd.none
+                    )
+
+                _ ->
+                    (model, Cmd.none)
+
+        GotRemove (Progress p) ->
+            ( { model | busy = Removing, status = p.text }
+            , Cmd.none
+            )
+
+        GotRemove (Done (Ok rep)) ->
+            next =
+                { model
+                    | busy = NotBusy
+                    , pendingOutcome = Just rep.summary
+                }
+
+            if next.pendingQuit then
+                ({ next | status = rep.summary }, Cmd.quit)
+
+            else
+                startRefresh "${rep.summary} Refreshing the list…" next
+
+        GotRemove (Done (Err Cancelled)) ->
+            next =
+                { model
+                    | busy = NotBusy
+                    , pendingOutcome = Just "Nothing was deleted."
+                }
+
+            if next.pendingQuit then
+                ({ next | status = "Nothing was deleted." }, Cmd.quit)
+
+            else
+                startRefresh "Nothing was deleted. Refreshing the list…" next
+
+        GotRemove (Done (Err err)) ->
+            why =
+                errorText err
+
+            next =
+                { model | busy = NotBusy, status = "Error: ${why}" }
+
+            if next.pendingQuit then
+                (next, Cmd.quit)
+
+            else if next.pendingRefresh then
+                startRefresh "Discovering books…" next
+
+            else
+                (next, Cmd.none)
 
         Searched q ->
             ({ model | query = q, selected = 0 }, Cmd.none)
@@ -506,7 +983,7 @@ onKey : Tui.Key -> Model -> (Model, Cmd Msg)
 onKey key model =
     case key of
         Ctrl "c" ->
-            (model, Cmd.quit)
+            requestQuit model
 
         _ ->
             case model.overlay of
@@ -530,8 +1007,240 @@ onKey key model =
                         _ ->
                             (model, Cmd.none)
 
+                CopyOverlay state ->
+                    copyKey key state model
+
+                CopiesOverlay state ->
+                    copiesKey key state model
+
                 NoOverlay ->
                     listKey key model
+
+
+copyKey : Tui.Key -> CopyDialogState -> Model -> (Model, Cmd Msg)
+copyKey key state model =
+    case state of
+        CopyLoading ->
+            case key of
+                Esc ->
+                    ({ model | overlay = NoOverlay }, Cmd.none)
+
+                Char "q" ->
+                    ({ model | overlay = NoOverlay }, Cmd.none)
+
+                _ ->
+                    (model, Cmd.none)
+
+        CopyFailed _ ->
+            case key of
+                Esc ->
+                    ({ model | overlay = NoOverlay }, Cmd.none)
+
+                Char "q" ->
+                    ({ model | overlay = NoOverlay }, Cmd.none)
+
+                _ ->
+                    (model, Cmd.none)
+
+        CopyReady plan (Just ask) ->
+            case key of
+                Char "y" ->
+                    startCopy plan ask.place ask.label True model
+
+                Esc ->
+                    ( { model | overlay = CopyOverlay (CopyReady plan Nothing) }
+                    , Cmd.none
+                    )
+
+                Char "q" ->
+                    ( { model | overlay = CopyOverlay (CopyReady plan Nothing) }
+                    , Cmd.none
+                    )
+
+                _ ->
+                    (model, Cmd.none)
+
+        CopyReady plan Nothing ->
+            case key of
+                Esc ->
+                    ({ model | overlay = NoOverlay }, Cmd.none)
+
+                Char "q" ->
+                    ({ model | overlay = NoOverlay }, Cmd.none)
+
+                Char "1" ->
+                    pickDestination plan 0 model
+
+                Char "2" ->
+                    pickDestination plan 1 model
+
+                Char "3" ->
+                    pickDestination plan 2 model
+
+                _ ->
+                    (model, Cmd.none)
+
+
+pickDestination : CopyPlan -> Int -> Model -> (Model, Cmd Msg)
+pickDestination plan idx model =
+    case List.drop idx plan.destinations |> List.head of
+        Nothing ->
+            (model, Cmd.none)
+
+        Just dest ->
+            case dest.status of
+                "blocked" ->
+                    ({ model | status = dest.reason }, Cmd.none)
+
+                "ask" ->
+                    ask =
+                        { place = dest.place
+                        , label = dest.label
+                        , reason = dest.reason
+                        }
+
+                    ( { model | overlay = CopyOverlay (CopyReady plan (Just ask)) }
+                    , Cmd.none
+                    )
+
+                _ ->
+                    startCopy plan dest.place dest.label False model
+
+
+startCopy : CopyPlan -> Str -> Str -> Bool -> Model -> (Model, Cmd Msg)
+startCopy plan target label confirmPoor model =
+    total =
+        List.length plan.ids
+
+    req =
+        { generation = plan.generation
+        , ids = plan.ids
+        , target = target
+        , confirmPoor = confirmPoor
+        }
+
+    ( { model
+        | overlay = NoOverlay
+        , marked = []
+        , busy = Copying { done = 0, total = total }
+        , status = "Copying to ${label}…"
+        }
+    , Command.start "copy" copyJob req GotCopy
+    )
+
+
+copiesKey : Tui.Key -> CopiesDialogState -> Model -> (Model, Cmd Msg)
+copiesKey key state model =
+    case state of
+        CopiesLoading ->
+            case key of
+                Esc ->
+                    ({ model | overlay = NoOverlay }, Cmd.none)
+
+                Char "q" ->
+                    ({ model | overlay = NoOverlay }, Cmd.none)
+
+                Char "d" ->
+                    ({ model | overlay = NoOverlay }, Cmd.none)
+
+                _ ->
+                    (model, Cmd.none)
+
+        CopiesFailed _ ->
+            case key of
+                Esc ->
+                    ({ model | overlay = NoOverlay }, Cmd.none)
+
+                Char "q" ->
+                    ({ model | overlay = NoOverlay }, Cmd.none)
+
+                Char "d" ->
+                    ({ model | overlay = NoOverlay }, Cmd.none)
+
+                _ ->
+                    (model, Cmd.none)
+
+        CopiesReady info (Just target) ->
+            case key of
+                Char "y" ->
+                    req =
+                        { generation = info.generation
+                        , id = info.bookId
+                        , copyId = target.copyId
+                        }
+
+                    ( { model
+                        | overlay = NoOverlay
+                        , busy = Removing
+                        , status = "Deleting the ${target.place} copy…"
+                        }
+                    , Command.start "remove" removeJob req GotRemove
+                    )
+
+                _ ->
+                    ( { model
+                        | overlay = CopiesOverlay (CopiesReady info Nothing)
+                        , status = "Nothing was deleted."
+                        }
+                    , Cmd.none
+                    )
+
+        CopiesReady info Nothing ->
+            case key of
+                Esc ->
+                    ({ model | overlay = NoOverlay }, Cmd.none)
+
+                Char "q" ->
+                    ({ model | overlay = NoOverlay }, Cmd.none)
+
+                Char "d" ->
+                    ({ model | overlay = NoOverlay }, Cmd.none)
+
+                Char "1" ->
+                    pickCopy info 0 model
+
+                Char "2" ->
+                    pickCopy info 1 model
+
+                Char "3" ->
+                    pickCopy info 2 model
+
+                Char "4" ->
+                    pickCopy info 3 model
+
+                Char "5" ->
+                    pickCopy info 4 model
+
+                Char "6" ->
+                    pickCopy info 5 model
+
+                Char "7" ->
+                    pickCopy info 6 model
+
+                Char "8" ->
+                    pickCopy info 7 model
+
+                Char "9" ->
+                    pickCopy info 8 model
+
+                _ ->
+                    (model, Cmd.none)
+
+
+pickCopy : CopiesInfo -> Int -> Model -> (Model, Cmd Msg)
+pickCopy info idx model =
+    case List.drop idx info.copies |> List.head of
+        Nothing ->
+            (model, Cmd.none)
+
+        Just copy ->
+            if copy.canDelete then
+                ( { model | overlay = CopiesOverlay (CopiesReady info (Just copy)) }
+                , Cmd.none
+                )
+
+            else
+                ({ model | status = copy.blockReason }, Cmd.none)
 
 
 helpKey : Tui.Key -> Int -> Model -> (Model, Cmd Msg)
@@ -633,10 +1342,66 @@ listKey : Tui.Key -> Model -> (Model, Cmd Msg)
 listKey key model =
     case key of
         Char "q" ->
-            (model, Cmd.quit)
+            requestQuit model
 
         Esc ->
-            (model, Cmd.quit)
+            case model.busy of
+                Copying _ ->
+                    ( { model | status = "Stopping after the book in progress…" }
+                    , Command.cancel "copy"
+                    )
+
+                _ ->
+                    requestQuit model
+
+        Enter ->
+            if model.busy /= NotBusy then
+                (model, Cmd.none)
+
+            else
+                ids =
+                    chosenIds model
+
+                if List.isEmpty ids then
+                    (model, Cmd.none)
+
+                else
+                    ( { model | overlay = CopyOverlay CopyLoading }
+                    , Command.run copyPlanCmd
+                        { generation = model.generation
+                        , ids = ids
+                        }
+                        GotCopyPlan
+                    )
+
+        Char "d" ->
+            if model.busy /= NotBusy then
+                (model, Cmd.none)
+
+            else
+                case highlighted model of
+                    Nothing ->
+                        (model, Cmd.none)
+
+                    Just bk ->
+                        if bk.kind == "ACSM" then
+                            ( { model | status = "An import request has no copies to delete." }
+                            , Cmd.none
+                            )
+
+                        else if model.reading == Loading then
+                            ( { model | status = "Wait for discovery to finish before deleting anything." }
+                            , Cmd.none
+                            )
+
+                        else
+                            ( { model | overlay = CopiesOverlay CopiesLoading }
+                            , Command.run copiesCmd
+                                { generation = model.generation
+                                , id = bk.id
+                                }
+                                GotCopies
+                            )
 
         Char "/" ->
             ({ model | searching = True }, Cmd.focus "search")
@@ -668,9 +1433,16 @@ listKey key model =
             )
 
         Char "r" ->
-            ( { model | reading = Loading, status = "Discovering books…" }
-            , Command.run refreshCmd () GotRefresh
-            )
+            if model.busy /= NotBusy || model.reading == Loading then
+                ( { model
+                    | pendingRefresh = True
+                    , status = "Will refresh when the current work finishes."
+                    }
+                , Cmd.none
+                )
+
+            else
+                startRefresh "Discovering books…" model
 
         Char " " ->
             (toggleMark model, Cmd.none)
@@ -680,6 +1452,24 @@ listKey key model =
 
         _ ->
             (move key model, Cmd.none)
+
+
+chosenIds : Model -> List Str
+chosenIds model =
+    markedIds =
+        List.filter (fn bk = List.member bk.id model.marked) model.books
+            |> List.map (fn bk = bk.id)
+
+    if List.isEmpty markedIds then
+        case highlighted model of
+            Just bk ->
+                [bk.id]
+
+            Nothing ->
+                []
+
+    else
+        markedIds
 
 
 searchKey : Tui.Key -> Maybe Msg
@@ -847,49 +1637,68 @@ sortBooks srt items =
 
 compareBooks : Sort -> Book -> Book -> Order
 compareBooks srt a b =
-    first =
-        case srt of
-            ByTitle ->
+    aAcsm =
+        a.kind == "ACSM"
+
+    bAcsm =
+        b.kind == "ACSM"
+
+    if aAcsm && not bAcsm then
+        GT
+
+    else if not aAcsm && bAcsm then
+        LT
+
+    else
+        first =
+            case srt of
+                ByTitle ->
+                    String.compare
+                        (String.toLower a.title)
+                        (String.toLower b.title)
+
+                ByAuthor ->
+                    String.compare
+                        (String.toLower a.author)
+                        (String.toLower b.author)
+
+                BySeries ->
+                    String.compare a.seriesKey b.seriesKey
+
+        case first of
+            EQ ->
                 String.compare (String.toLower a.title) (String.toLower b.title)
 
-            ByAuthor ->
-                String.compare
-                    (String.toLower a.author)
-                    (String.toLower b.author)
-
-            BySeries ->
-                String.compare a.seriesKey b.seriesKey
-
-    case first of
-        EQ ->
-            String.compare (String.toLower a.title) (String.toLower b.title)
-
-        other ->
-            other
+            other ->
+                other
 
 
 keepsFilter : Filter -> Book -> Bool
 keepsFilter flt bk =
-    case flt of
-        AllBooks ->
-            True
+    if bk.kind == "ACSM" then
+        flt == AllBooks
 
-        MissingLocal ->
-            bk.local == "absent"
+    else
+        case flt of
+            AllBooks ->
+                True
 
-        MissingKobo ->
-            bk.kobo == "absent"
+            MissingLocal ->
+                bk.local == "absent"
 
-        MissingCrossPoint ->
-            bk.crossPoint == "absent"
+            MissingKobo ->
+                bk.kobo == "absent"
 
-        OnlyCrossPoint ->
-            bk.local == "absent"
-                && bk.kobo == "absent"
-                && bk.crossPoint /= "absent"
+            MissingCrossPoint ->
+                bk.crossPoint == "absent"
 
-        UnreadableOnly ->
-            bk.unreadable
+            OnlyCrossPoint ->
+                bk.local == "absent"
+                    && bk.kobo == "absent"
+                    && bk.crossPoint /= "absent"
+
+            UnreadableOnly ->
+                bk.unreadable
 
 
 matchesQuery : Str -> Book -> Bool
@@ -1023,6 +1832,12 @@ view model =
 
             HistoryOverlay hState ->
                 [Element.inFront (historyDialog hState)]
+
+            CopyOverlay cState ->
+                [Element.inFront (copyDialog cState)]
+
+            CopiesOverlay csState ->
+                [Element.inFront (copiesDialog csState)]
 
     visible =
         shown model
@@ -1247,11 +2062,19 @@ rowEl i model child =
 
 presenceRow : Book -> Bool -> Element Msg
 presenceRow bk selected =
-    Element.row [Element.spacing 8]
-        [ placeGlyph bk.local selected
-        , placeGlyph bk.kobo selected
-        , placeGlyph bk.crossPoint selected
-        ]
+    if bk.kind == "ACSM" then
+        if selected then
+            Element.text "  ⇩  "
+
+        else
+            Element.el [Font.color yellow] (Element.text "  ⇩  ")
+
+    else
+        Element.row [Element.spacing 8]
+            [ placeGlyph bk.local selected
+            , placeGlyph bk.kobo selected
+            , placeGlyph bk.crossPoint selected
+            ]
 
 
 placeGlyph : Str -> Bool -> Element Msg
@@ -1296,45 +2119,64 @@ detailView model visible =
                 else
                     " ${bk.title} · ${bk.author} "
 
-            sourceColor =
-                if bk.optimized then
-                    yellow
-
-                else if bk.unreadable then
-                    red
-
-                else
-                    green
-
-            seriesRow =
-                if bk.series == "" then
-                    []
-
-                else
-                    [Element.row [Element.spacing 8]
-                        [ Element.el [Font.bold] (Element.text "Series  ")
-                        , Element.text bk.series
+            if bk.kind == "ACSM" then
+                Element.column
+                    [ Element.width Element.fill
+                    , Border.width 1
+                    , Border.title title
+                    , Element.paddingXY 8 0
+                    ]
+                    [ Element.row [Element.spacing 8]
+                        [ Element.el [Font.bold] (Element.text "Source  ")
+                        , Element.el [Font.color yellow] (Element.text "ACSM import request")
+                        , Element.text " · choose Local to fulfil it"
                         ]
-                    ]
-
-            Element.column
-                [ Element.width Element.fill
-                , Border.width 1
-                , Border.title title
-                , Element.paddingXY 8 0
-                ]
-                ([ Element.row [Element.spacing 8]
-                    [ Element.el [Font.bold] (Element.text "Source  ")
-                    , Element.el [Font.color sourceColor] (Element.text "${bk.preferredPlace} · ${bk.preferredFormat}")
-                    , Element.text " · ${bk.detail}"
-                    ]
                     , Element.row [Element.spacing 8]
                         [ Element.el [Font.bold] (Element.text "Path    ")
                         , Element.text bk.pathLabel
                         ]
                     ]
-                    ++ seriesRow
-                )
+
+            else
+                sourceColor =
+                    if bk.optimized then
+                        yellow
+
+                    else if bk.unreadable then
+                        red
+
+                    else
+                        green
+
+                seriesRow =
+                    if bk.series == "" then
+                        []
+
+                    else
+                        [Element.row [Element.spacing 8]
+                            [ Element.el [Font.bold] (Element.text "Series  ")
+                            , Element.text bk.series
+                            ]
+                        ]
+
+                Element.column
+                    [ Element.width Element.fill
+                    , Border.width 1
+                    , Border.title title
+                    , Element.paddingXY 8 0
+                    ]
+                    ([ Element.row [Element.spacing 8]
+                        [ Element.el [Font.bold] (Element.text "Source  ")
+                        , Element.el [Font.color sourceColor] (Element.text "${bk.preferredPlace} · ${bk.preferredFormat}")
+                        , Element.text " · ${bk.detail}"
+                        ]
+                        , Element.row [Element.spacing 8]
+                            [ Element.el [Font.bold] (Element.text "Path    ")
+                            , Element.text bk.pathLabel
+                            ]
+                        ]
+                        ++ seriesRow
+                    )
 
 
 hintsView : Model -> Element Msg
@@ -1350,16 +2192,39 @@ hintsView model =
             HistoryOverlay _ ->
                 "Esc close"
 
+            CopyOverlay (CopyReady _ (Just _)) ->
+                "y convert and copy   esc cancel"
+
+            CopyOverlay _ ->
+                "1 2 3 destination   esc cancel"
+
+            CopiesOverlay (CopiesReady _ (Just _)) ->
+                "y delete   esc keep"
+
+            CopiesOverlay _ ->
+                "1-9 delete a copy   esc close"
+
             NoOverlay ->
-                "? help   space mark   / search   f filter   s sort   r refresh   h history   q quit"
+                case model.busy of
+                    Copying _ ->
+                        "esc stop after this book   q quit when finished"
+
+                    Removing ->
+                        "q quit when finished"
+
+                    NotBusy ->
+                        "? help   enter copy   space mark   / search   f filter   s sort   r refresh   d copies   h history   q quit"
 
     Element.el [Element.width Element.fill, Font.color cyan] (Element.text line)
 
 
 statusView : Model -> Element Msg
 statusView model =
-    case model.reading of
-        Loading ->
+    isWorking =
+        model.reading == Loading || model.busy /= NotBusy
+
+    statusLine =
+        if isWorking then
             frame =
                 spinnerFrame model.tick
 
@@ -1368,11 +2233,70 @@ statusView model =
                 , Element.text model.status
                 ]
 
-        Broken _ ->
+        else if isErrorStatus model then
             Element.el [Font.color red] (Element.text "✗ ${model.status}")
 
-        Ready ->
+        else if isSuccessStatus model.status then
+            Element.el [Font.color green] (Element.text "✓ ${model.status}")
+
+        else
             Element.text "· ${model.status}"
+
+    case model.busy of
+        Copying c ->
+            if c.total > 1 then
+                Element.column [Element.width Element.fill]
+                    [ progressBar c.done c.total
+                    , statusLine
+                    ]
+
+            else
+                statusLine
+
+        _ ->
+            statusLine
+
+
+isErrorStatus : Model -> Bool
+isErrorStatus model =
+    case model.reading of
+        Broken _ ->
+            True
+
+        _ ->
+            String.startsWith "Error:" model.status
+
+
+isSuccessStatus : Str -> Bool
+isSuccessStatus text =
+    String.contains "verified" text
+        || String.startsWith "Deleted " text
+        || String.startsWith "Imported " text
+
+
+progressBar : Int -> Int -> Element Msg
+progressBar done total =
+    barWidth =
+        24
+
+    filled =
+        if total <= 0 then
+            0
+
+        else
+            min barWidth ((done * barWidth) // total)
+
+    empty =
+        max 0 (barWidth - filled)
+
+    Element.row []
+        [ Element.el [Font.bold] (Element.text "Copying ")
+        , Element.el
+            [Font.color green]
+            (Element.text (String.repeat filled "█"))
+        , Element.text (String.repeat empty "░")
+        , Element.el [Font.bold] (Element.text " ${String.fromInt done} of ${String.fromInt total} books")
+        ]
 
 
 spinnerFrame : Int -> Str
@@ -1410,6 +2334,243 @@ spinnerFrame n =
 
 
 -- OVERLAYS
+
+copyDialog : CopyDialogState -> Element Msg
+copyDialog state =
+    case state of
+        CopyLoading ->
+            Element.column
+                [ Element.centerX
+                , Element.centerY
+                , Element.width (Element.maximum 448 Element.fill)
+                , Border.width 1
+                , Border.title " Copy to "
+                , Background.color panelBg
+                , Element.paddingXY 8 0
+                ]
+                [Element.text "Checking destinations…"]
+
+        CopyFailed why ->
+            Element.column
+                [ Element.centerX
+                , Element.centerY
+                , Element.width (Element.maximum 448 Element.fill)
+                , Border.width 1
+                , Border.title " Copy to "
+                , Background.color panelBg
+                , Element.paddingXY 8 0
+                ]
+                [ Element.el [Font.color red] (Element.text why)
+                , Element.text "esc cancel"
+                ]
+
+        CopyReady _ (Just ask) ->
+            Element.column
+                [ Element.centerX
+                , Element.centerY
+                , Element.width (Element.maximum 448 Element.fill)
+                , Border.width 1
+                , Border.title " Convert? "
+                , Background.color panelBg
+                , Element.paddingXY 8 0
+                ]
+                [ Element.el [Font.color yellow] (Element.text ask.reason)
+                , Element.text " "
+                , Element.row [Element.spacing 8]
+                    [ Element.el [Font.color cyan] (Element.text "y")
+                    , Element.text "convert and copy to ${ask.label}"
+                    ]
+                , Element.row [Element.spacing 8]
+                    [ Element.el [Font.color cyan] (Element.text "esc")
+                    , Element.text "cancel"
+                    ]
+                ]
+
+        CopyReady plan Nothing ->
+            destRows =
+                List.map destinationRow plan.destinations
+
+            Element.column
+                [ Element.centerX
+                , Element.centerY
+                , Element.width (Element.maximum 512 Element.fill)
+                , Border.width 1
+                , Border.title " ${plan.title} "
+                , Background.color panelBg
+                , Element.paddingXY 8 0
+                ]
+                ([ Element.text plan.header
+                    , Element.text " "
+                    ]
+                    ++ destRows
+                    ++ [ Element.text " "
+                        , Element.row [Element.spacing 8]
+                            [ Element.el [Font.color cyan] (Element.text "esc")
+                            , Element.text "cancel"
+                            ]
+                        ]
+                )
+
+
+destinationRow : DestinationInfo -> Element Msg
+destinationRow dest =
+    keyColor =
+        if dest.status == "blocked" then
+            panelMuted
+
+        else
+            cyan
+
+    hintColor =
+        case dest.status of
+            "ready" ->
+                green
+
+            "ask" ->
+                yellow
+
+            _ ->
+                red
+
+    roomPart =
+        if dest.roomLabel == "" then
+            Element.none
+
+        else if dest.roomShort then
+            Element.el [Font.color red] (Element.text "  ✗ ${dest.roomLabel}")
+
+        else
+            Element.text "  ${dest.roomLabel}"
+
+    Element.row [Element.width Element.fill, Element.spacing 8]
+        [ Element.el [Font.color keyColor] (Element.text dest.key)
+        , Element.el
+            [ Element.width (Element.px 96)
+            , Font.bold
+            ]
+            (Element.text dest.label)
+        , Element.el [Font.color hintColor] (Element.text dest.hint)
+        , roomPart
+        ]
+
+
+copiesDialog : CopiesDialogState -> Element Msg
+copiesDialog state =
+    case state of
+        CopiesLoading ->
+            Element.column
+                [ Element.centerX
+                , Element.centerY
+                , Element.width (Element.maximum 576 Element.fill)
+                , Border.width 1
+                , Border.title " Copies "
+                , Background.color panelBg
+                , Element.paddingXY 8 0
+                ]
+                [Element.text "Loading copies…"]
+
+        CopiesFailed why ->
+            Element.column
+                [ Element.centerX
+                , Element.centerY
+                , Element.width (Element.maximum 576 Element.fill)
+                , Border.width 1
+                , Border.title " Copies "
+                , Background.color panelBg
+                , Element.paddingXY 8 0
+                ]
+                [ Element.el [Font.color red] (Element.text why)
+                , Element.text "esc close"
+                ]
+
+        CopiesReady info maybeConfirm ->
+            copyRows =
+                List.indexedMap copyInfoRow info.copies
+
+            footer =
+                case maybeConfirm of
+                    Just target ->
+                        [ Element.row []
+                            [ Element.el
+                                [Font.color red]
+                                (Element.text "Delete this ")
+                            , Element.el [Font.bold] (Element.text target.place)
+                            , Element.el [Font.color red] (Element.text " copy? It cannot be undone.")
+                            ]
+                        , Element.text "  ${target.pathLabel}"
+                        , Element.row [Element.spacing 8]
+                            [ Element.el [Font.color cyan] (Element.text "  y")
+                            , Element.text "deletes it · "
+                            , Element.el [Font.color cyan] (Element.text "esc")
+                            , Element.text "keeps it"
+                            ]
+                        ]
+
+                    Nothing ->
+                        [Element.row [Element.spacing 8]
+                            [ Element.el [Font.color cyan] (Element.text "1-9")
+                            , Element.text "delete that copy · "
+                            , Element.el [Font.color cyan] (Element.text "esc")
+                            , Element.text "close"
+                            ]
+                        ]
+
+            Element.column
+                [ Element.centerX
+                , Element.centerY
+                , Element.width (Element.maximum 576 Element.fill)
+                , Border.width 1
+                , Border.title " Copies · ${info.title} "
+                , Background.color panelBg
+                , Element.paddingXY 8 0
+                ]
+                (copyRows ++ [Element.text " "] ++ footer)
+
+
+copyInfoRow : Int -> CopyInfo -> Element Msg
+copyInfoRow idx copy =
+    key =
+        String.fromInt (idx + 1)
+
+    keyColor =
+        if copy.canDelete then
+            cyan
+
+        else
+            panelMuted
+
+    stateColor =
+        case copy.state of
+            "device copy" ->
+                yellow
+
+            "unreadable" ->
+                red
+
+            _ ->
+                green
+
+    Element.column [Element.width Element.fill]
+        [ Element.row [Element.width Element.fill, Element.spacing 8]
+            [ Element.el [Font.color keyColor] (Element.text key)
+            , Element.el
+                [ Element.width (Element.px 88)
+                , Font.bold
+                ]
+                (Element.text copy.place)
+            , Element.el
+                [Element.width (Element.px 80)]
+                (Element.text copy.sizeLabel)
+            , Element.el
+                [ Element.width (Element.px 96)
+                , Font.color stateColor
+                ]
+                (Element.text copy.state)
+            , Element.text copy.blockShort
+            ]
+        , Element.text "     ${copy.pathLabel}"
+        ]
+
 
 helpDialog : Int -> Element Msg
 helpDialog offset =
@@ -1528,18 +2689,22 @@ historyDialog state =
 helpLines : List Str
 helpLines =
     [ "Navigate: arrows or j/k; Home/End; Page Up/Down"
+    , "Enter       Choose where to copy the selected or marked books"
     , "Space       Mark or unmark the highlighted book"
     , "a           Mark or clear all books shown by the current filter"
     , "/           Search titles and authors; Esc/Enter keep query; Ctrl+U clears"
     , "            author: title: series: search one field on its own"
     , "f           Open filters; arrows + Enter or 1-6 select"
     , "s           Sort by title, then author, then series (ascending)"
+    , "d           Inspect copies; 1-9 asks to delete one; y confirms"
     , "h           What was copied lately, and whether it arrived"
     , "r           Refresh connected locations"
-    , "q / Ctrl+C  Quit"
+    , "Esc         Stop copying after this book; close a dialog; otherwise quit"
+    , "q / Ctrl+C  Quit after active work finishes"
     , ""
     , "L / K / C   Local / Kobo / CrossPoint"
     , "● original   ◐ optimized device copy   · absent   ✗ unreadable"
+    , "⇩ ACSM request: choose Local to fulfill it (activation required)"
     , "Marked books stay marked when hidden by a filter or search."
     ]
 
@@ -1569,6 +2734,11 @@ cyan =
 panelBg : Element.Color
 panelBg =
     Element.rgb255 20 20 35
+
+
+panelMuted : Element.Color
+panelMuted =
+    Element.rgb255 150 150 160
 
 
 selBg : Element.Color
