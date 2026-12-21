@@ -103,7 +103,7 @@ impl CatalogHost {
             let listing = match self.library.list(place, &index) {
                 Ok(listing) => listing,
                 Err(err) => {
-                    scan.finished(place, Err(format!("{err:#}")));
+                    scan.finished(place, Err(self.sanitize_paths(&format!("{err:#}"))));
                     continue;
                 }
             };
@@ -164,7 +164,7 @@ impl CatalogHost {
         for (_, entry) in resolved {
             match destination_status(&snapshot, &entry, target) {
                 DestState::Ask(_, reason) if !req.confirm_poor => {
-                    return Err(shorten(&reason, 180));
+                    return Err(shorten(&self.sanitize_paths(&reason), 180));
                 }
                 DestState::Ready(_) | DestState::Ask(_, _) => kept.push(entry),
                 DestState::Blocked(_, reason) => {
@@ -177,7 +177,7 @@ impl CatalogHost {
 
         if kept.is_empty() {
             return Err(shorten(
-                blocked.as_deref().unwrap_or("Nothing left to copy there."),
+                &self.sanitize_paths(blocked.as_deref().unwrap_or("Nothing left to copy there.")),
                 180,
             ));
         }
@@ -204,16 +204,17 @@ impl CatalogHost {
                     }
                 }
             };
-            emit_copy_progress(&on_progress, i, total, &initial_text);
+            emit_copy_progress(&on_progress, i, total, &self.sanitize_paths(&initial_text));
 
             let notes = Mutex::new(Vec::new());
             let progress = |text: &str| {
-                if text.starts_with("Note:")
+                let safe = self.sanitize_paths(text);
+                if safe.starts_with("Note:")
                     && let Ok(mut list) = notes.lock()
                 {
-                    list.push(text.to_owned());
+                    list.push(safe.clone());
                 }
-                emit_copy_progress(&on_progress, i, total, text);
+                emit_copy_progress(&on_progress, i, total, &safe);
             };
 
             let result = match entry {
@@ -224,7 +225,7 @@ impl CatalogHost {
             match result {
                 Ok(message) => {
                     copied += 1;
-                    last = std::iter::once(message)
+                    last = std::iter::once(self.sanitize_paths(&message))
                         .chain(notes)
                         .collect::<Vec<_>>()
                         .join(" ");
@@ -235,7 +236,7 @@ impl CatalogHost {
                     } else {
                         format!("{err:#}")
                     };
-                    failures.push(msg);
+                    failures.push(self.sanitize_paths(&msg));
                 }
             }
         }
@@ -245,12 +246,12 @@ impl CatalogHost {
         }
         if total == 1 && failures.is_empty() {
             return serde_json::to_string(&CopyReply {
-                summary: shorten(&last, 200),
+                summary: shorten(&self.sanitize_paths(&last), 200),
             })
             .map_err(|e| e.to_string());
         }
         if total == 1 {
-            return Err(shorten(&failures[0], 200));
+            return Err(shorten(&self.sanitize_paths(&failures[0]), 200));
         }
 
         let mut summary = format!(
@@ -276,16 +277,33 @@ impl CatalogHost {
             ));
         }
         serde_json::to_string(&CopyReply {
-            summary: shorten(&summary, 220),
+            summary: shorten(&self.sanitize_paths(&summary), 220),
         })
         .map_err(|e| e.to_string())
     }
 
-    fn sanitize_local_paths(&self, text: &str) -> String {
-        let books_root = self.library.books.display.trim_end_matches('/');
-        let import_root = self.library.import.display.trim_end_matches('/');
-        text.replace(&format!("{import_root}/"), "import/")
-            .replace(&format!("{books_root}/"), "books/")
+    fn sanitize_paths(&self, text: &str) -> String {
+        let mut roots: Vec<(&str, &str)> = vec![
+            (self.library.books.display.trim_end_matches('/'), "books"),
+            (self.library.import.display.trim_end_matches('/'), "import"),
+        ];
+        if let Some(kobo) = &self.library.kobo {
+            roots.push((kobo.display.trim_end_matches('/'), "kobo"));
+        }
+        if let Some(card) = self.library.card() {
+            roots.push((card.display.trim_end_matches('/'), "card"));
+        }
+        // Replace longer roots first so e.g. import nested inside books maps to `import/`.
+        roots.sort_by_key(|(root, _)| std::cmp::Reverse(root.len()));
+
+        let mut out = text.to_owned();
+        for (root, label) in roots {
+            if root.is_empty() {
+                continue;
+            }
+            out = replace_mount_root(&out, root, label);
+        }
+        out
     }
 }
 
@@ -371,7 +389,7 @@ impl Commands for CatalogHost {
                 title: shorten(&item.title, 40),
                 to: shorten(item.to.label(), 24),
                 ok: item.ok,
-                detail: shorten(&item.detail, 40),
+                detail: shorten(&self.sanitize_paths(&item.detail), 40),
             });
             let len = serde_json::to_vec(&HistoryReply {
                 entries: entries.clone(),
@@ -616,17 +634,17 @@ impl Commands for CatalogHost {
 
         let progress = |text: &str| {
             if let Ok(json) = serde_json::to_string(&RemoveProgressDto {
-                text: shorten(text, 120),
+                text: shorten(&self.sanitize_paths(text), 120),
             }) {
                 job.progress(json);
             }
         };
         match books::remove(&self.library, &book, place, &path, &progress) {
             Ok(msg) => serde_json::to_string(&CopyReply {
-                summary: shorten(&format!("{msg}."), 200),
+                summary: shorten(&self.sanitize_paths(&format!("{msg}.")), 200),
             })
             .map_err(|e| e.to_string()),
-            Err(err) => Err(shorten(&format!("{err:#}"), 200)),
+            Err(err) => Err(shorten(&self.sanitize_paths(&format!("{err:#}")), 200)),
         }
     }
 
@@ -703,13 +721,10 @@ impl Commands for CatalogHost {
 
         match books::correct(&self.library, &source_path, &edit) {
             Ok(msg) => serde_json::to_string(&CopyReply {
-                summary: shorten(&self.sanitize_local_paths(&msg), 200),
+                summary: shorten(&self.sanitize_paths(&msg), 200),
             })
             .map_err(|e| e.to_string()),
-            Err(err) => Err(shorten(
-                &self.sanitize_local_paths(&format!("{err:#}")),
-                200,
-            )),
+            Err(err) => Err(shorten(&self.sanitize_paths(&format!("{err:#}")), 200)),
         }
     }
 
@@ -1549,6 +1564,28 @@ fn to_acsm_dto(id: &str, path: &str, library: &Library) -> BookDto {
     }
 }
 
+fn replace_mount_root(text: &str, root: &str, label: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find(root) {
+        let before = rest[..pos].chars().next_back();
+        let after = rest[pos + root.len()..].chars().next();
+        let starts_boundary =
+            before.is_none_or(|c| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.' | '/'));
+        let ends_boundary =
+            after.is_none_or(|c| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.'));
+        if starts_boundary && ends_boundary {
+            out.push_str(&rest[..pos]);
+            out.push_str(label);
+        } else {
+            out.push_str(&rest[..pos + root.len()]);
+        }
+        rest = &rest[pos + root.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn strip_root(path: &str, root: &str) -> Option<String> {
     let root = root.trim_end_matches('/');
     path.strip_prefix(root)
@@ -1813,5 +1850,68 @@ mod tests {
         assert!(card_dir.read("One/A.epub").is_some());
         assert!(card_dir.read("Two/B.epub").is_none());
         assert!(card_dir.read("Three/C.epub").is_none());
+    }
+
+    #[test]
+    fn sanitize_paths_replaces_all_roots_longest_first_with_boundaries() {
+        let books_dir = SimDir::new();
+        let import_dir = SimDir::new();
+        let card_dir = SimDir::new();
+        let kobo_dir = SimDir::new();
+        let clock = SimClock::at(UNIX_EPOCH);
+        let library = Library {
+            settings: Settings::default(),
+            books: Folder {
+                dir: Arc::new(books_dir),
+                display: "/home/alice/Books".to_string(),
+            },
+            import: Folder {
+                dir: Arc::new(import_dir),
+                display: "/home/alice/Books/Import".to_string(),
+            },
+            kobo: Some(kobo::Device {
+                dir: Arc::new(kobo_dir),
+                db: Arc::new(SimKobo::new()),
+                display: "/media/alice/KOBOeReader".to_string(),
+            }),
+            reader: Some(Destination::Card(Card {
+                dir: Arc::new(card_dir),
+                display: "/media/alice/CARD".to_string(),
+            })),
+            adept: Arc::new(SimAdept::new()),
+            cache: None,
+            history: None,
+            clock: Arc::new(clock),
+            unavailable: vec![],
+        };
+        let host = CatalogHost::new(library);
+
+        assert_eq!(
+            host.sanitize_paths("Saved /home/alice/Books/Import/dune.epub"),
+            "Saved import/dune.epub"
+        );
+        assert_eq!(
+            host.sanitize_paths("Failed reading /home/alice/Books/dune.epub"),
+            "Failed reading books/dune.epub"
+        );
+        assert_eq!(
+            host.sanitize_paths("Copied to /media/alice/KOBOeReader/Dune.kepub.epub"),
+            "Copied to kobo/Dune.kepub.epub"
+        );
+        assert_eq!(
+            host.sanitize_paths("Cannot open /media/alice/CARD: disconnected"),
+            "Cannot open card: disconnected"
+        );
+        assert_eq!(
+            host.sanitize_paths("Copied to /media/alice/CARD/Author/Book.epub (verified)"),
+            "Copied to card/Author/Book.epub (verified)"
+        );
+        // Must not corrupt sibling prefixes or nested unrelated paths.
+        assert_eq!(
+            host.sanitize_paths(
+                "Left /home/alice/Bookshelf/a.epub and /mnt/home/alice/Books/b.epub"
+            ),
+            "Left /home/alice/Bookshelf/a.epub and /mnt/home/alice/Books/b.epub"
+        );
     }
 }
