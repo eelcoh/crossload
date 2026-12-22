@@ -1,6 +1,6 @@
 [package]
 name = "crossload-ui"
-description = "Compiled punk TUI library (../../src/Main.punk) for crossload's read-only catalog view."
+description = "Compiled punk TUI library (../../src/Main.punk) for crossload."
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -9,8 +9,7 @@ publish = false
 [lib]
 path = "src/lib.rs"
 
-# Local path to ../punk while v0.1.10 (with Element.table and overlays) is unreleased.
-# ambit is pinned to the same commit as the workspace Cargo.toml.
+# Pinned to the eelcoh/punk v0.1.10 release commit (and the same ambit commit as the workspace).
 [dependencies]
 ambit-caps = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }
-punk-tui = { path = "../../../../punk/platforms/tui/host" }
+punk-tui = { git = "https://github.com/eelcoh/punk", rev = "0e1ce922d87ab6cf3dd6e20f7da1bad5e0898c87" }

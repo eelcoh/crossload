@@ -1,12 +1,11 @@
 [package]
 name = "crossload-punk-host"
-description = "Standalone host adapter and sim tests for crossload's punk-lang TUI (catalog, copy, ACSM, and card delete)."
+description = "Host adapter and sim tests for crossload's punk-lang TUI."
 version = "0.1.0"
 edition = "2024"
 publish = false
 
-# Kept outside the root Cargo workspace while eelcoh/punk v0.1.10 (Element.table + overlays)
-# is unreleased, so default crossload CI stays green without needing ../punk.
+# Kept outside the root Cargo workspace until #10 folds it behind a `punk-ui` feature flag.
 [workspace]
 
 [dependencies]
@@ -14,7 +13,7 @@ ambit-caps = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb
 ambit-caps-dir = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }
 crossload = { path = "../../apps/crossload" }
 crossload-ui = { path = "../.punk/host" }
-punk-tui = { path = "../../../punk/platforms/tui/host" }
+punk-tui = { git = "https://github.com/eelcoh/punk", rev = "0e1ce922d87ab6cf3dd6e20f7da1bad5e0898c87" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-width = "0.2"
