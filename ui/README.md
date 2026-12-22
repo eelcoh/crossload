@@ -20,20 +20,24 @@ Incremental port of Crossload's terminal interface to
 - **Standalone adapter & sim suite** (`ui/host/`):
   - Implements `crossload_ui::Commands` over `crossload::books::Library`, `crossload::acsm::fulfil`, `crossload::books::correct`, `crossload::history::Record`, `crossload::config::Store`, and `crossload::crosspoint::Reader`.
   - Host-side safety enforcement: `books.copy` re-checks destination eligibility and `confirmPoor` before writing; `books.remove` delegates to `crossload::books::remove` (mounted card only, at least two copies, not Kobo-locked, not unreadable, SHA-256 readback match); `books.edit.save` writes a corrected copy in `import/` and leaves the original untouched; `settings.save` normalizes and validates paths and reader address while preserving unshown config fields (`kepub`, `profile`, `catalog`) and exposing `CatalogHost::restart()`.
-  - Kept outside the root Cargo workspace while `eelcoh/punk` `v0.1.10` (`Element.table`, overlays, and sibling `Platform.*` modules) is unreleased, so default `crossload` CI stays green and self-contained without needing `../punk`.
+  - Kept outside the root Cargo workspace until [#10](https://github.com/eelcoh/crossload/issues/10) folds it behind an optional `punk-ui` feature flag in `run-crossload`.
 
 ## Building and testing locally
 
-CI builds and tests `ui/host/` in `.github/workflows/punk-ui.yml` against the pinned `eelcoh/punk` commit `e9eb7f2b46dee30af2c1f0e25eedd83e3f01faac` (until `v0.1.10` with `Element.table`, overlays, and `#339` is released). Locally, check out `eelcoh/punk` at that commit next to `crossload` and build it with `zig build`:
+CI builds and tests `ui/host/` in `.github/workflows/punk-ui.yml` against the released [punk-lang `v0.1.10`](https://github.com/eelcoh/punk/releases/tag/v0.1.10) archive (Linux `x86_64`/`aarch64` and macOS Apple Silicon). Install it locally with:
 
 ```sh
-export PUNK="$PWD/../punk/zig-out/bin/punk"
-export PUNK_VERSION_PIN="$("$PUNK" --version | head -n 1)"
+curl -fsSL https://raw.githubusercontent.com/eelcoh/punk/main/install.sh | PUNK_VERSION=v0.1.10 sh
+```
 
-"$PUNK" fmt --check ui/src/*.punk
-"$PUNK" check --json ui/src/Main.punk | jq -e '.errors == 0 and .warnings == 0'
-"$PUNK" check --schema ui/src/Main.punk
+With `punk` on `PATH` (or pointed to via `PUNK=/path/to/punk`):
+
+```sh
+punk --version
+punk fmt --check ui/src/*.punk
+punk check --json ui/src/Main.punk | jq -e '.errors == 0 and .warnings == 0'
+punk check --schema ui/src/Main.punk | grep -q 'src/capabilities.json is up to date'
 cargo test --locked --manifest-path ui/host/Cargo.toml
 ```
 
-Once `punk-lang` `v0.1.10` is released and `punk-tui` is pinned/vendored, the remaining work is folding `ui/host` into the root workspace behind an optional `punk-ui` feature flag in `run-crossload` and cutting over from the Rust TUI.
+Remaining steps to finish the port ([#2](https://github.com/eelcoh/crossload/issues/2)): fold `ui/host` into the root workspace behind `--features punk-ui` and drop macOS Intel ([#10](https://github.com/eelcoh/crossload/issues/10)), verify real-binary PTY smoke tests and parity ([#11](https://github.com/eelcoh/crossload/issues/11)), and cut over from the Rust TUI ([#12](https://github.com/eelcoh/crossload/issues/12)).

@@ -5,37 +5,50 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The punk-lang release this crate targets once v0.1.10 ships (Element.table + overlays).
-/// Override with `PUNK_VERSION_PIN` when building against a source checkout of `eelcoh/punk`.
+/// The punk-lang release this crate targets. Override with `PUNK_VERSION_PIN` when testing a
+/// different release or source checkout.
 const PINNED_PUNK_VERSION: &str = "v0.1.10";
 
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let punk_repo = manifest.join("../../../../punk");
     let project = manifest.join("../..");
-    let app = project.join("src/Main.punk");
+    let src_dir = project.join("src");
+    let app = src_dir.join("Main.punk");
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let punk = std::env::var_os("PUNK")
         .map(PathBuf::from)
-        .unwrap_or_else(|| punk_repo.join("zig-out/bin/punk"));
+        .unwrap_or_else(|| PathBuf::from("punk"));
+    let resolved = resolve_punk(&punk);
 
     println!("cargo:rerun-if-env-changed=PUNK");
     println!("cargo:rerun-if-env-changed=PUNK_VERSION_PIN");
-    println!("cargo:rerun-if-changed={}", app.display());
     println!(
         "cargo:rerun-if-changed={}",
         project.join("punk.toml").display()
     );
-    println!("cargo:rerun-if-changed={}", punk.display());
-    for dir in ["platforms/tui", "packages/json"] {
-        if let Ok(entries) = std::fs::read_dir(punk_repo.join(dir)) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if matches!(
-                    path.extension().and_then(|e| e.to_str()),
-                    Some("roc" | "punk")
-                ) {
-                    println!("cargo:rerun-if-changed={}", path.display());
+    println!("cargo:rerun-if-changed={}", src_dir.display());
+    if let Ok(entries) = std::fs::read_dir(&src_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("punk") {
+                println!("cargo:rerun-if-changed={}", path.display());
+            }
+        }
+    }
+    if resolved.is_file() {
+        println!("cargo:rerun-if-changed={}", resolved.display());
+    }
+    if let Some(prefix) = resolved.parent().and_then(Path::parent) {
+        for dir in ["platforms/tui", "packages/json"] {
+            if let Ok(entries) = std::fs::read_dir(prefix.join(dir)) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if matches!(
+                        path.extension().and_then(|e| e.to_str()),
+                        Some("roc" | "punk")
+                    ) {
+                        println!("cargo:rerun-if-changed={}", path.display());
+                    }
                 }
             }
         }
@@ -61,14 +74,14 @@ fn main() {
         .status()
         .unwrap_or_else(|e| {
             panic!(
-                "could not run {} ({e}); build eelcoh/punk with `zig build`, or set PUNK",
+                "could not run {} ({e}); install punk-lang {PINNED_PUNK_VERSION} or set PUNK",
                 punk.display()
             )
         });
     assert!(status.success(), "punk build failed for {}", app.display());
 
     let commands = out.join("commands.rs");
-    let status = Command::new(punk_project(&punk))
+    let status = Command::new(punk_project(&resolved))
         .current_dir(&project)
         .arg(&punk)
         .arg("tui-commands")
@@ -114,20 +127,20 @@ fn check_punk_version(punk: &Path) {
         if actual != expected {
             panic!(
                 "punk compiler version mismatch: expected {expected}, found {actual} ({}). \
-                 Install punk-lang {expected}, or set PUNK_VERSION_PIN={actual} to override.",
+                 Install punk-lang {expected} or set PUNK to that release.",
                 punk.display()
             );
         }
-    } else if line != expected {
+    } else if !(explicit_pin.is_some() && !line.is_empty() && line == expected) {
         panic!(
-            "unrecognized punk compiler version: expected {expected}, found {line:?} ({}). \
-             Install punk-lang {expected}, or set PUNK_VERSION_PIN={line:?} to override.",
+            "unexpected output from {} --version: {line:?} (expected \"punk-lang {expected}\"). \
+             Install punk-lang {expected}, or set PUNK_VERSION_PIN to override for an in-tree build.",
             punk.display()
         );
     }
 }
 
-fn punk_project(punk: &Path) -> PathBuf {
+fn resolve_punk(punk: &Path) -> PathBuf {
     let found = if punk.components().count() > 1 {
         punk.to_path_buf()
     } else {
@@ -136,8 +149,11 @@ fn punk_project(punk: &Path) -> PathBuf {
             .find(|path| path.is_file())
             .unwrap_or_else(|| punk.to_path_buf())
     };
-    let real = found.canonicalize().unwrap_or(found);
-    let dir = real
+    found.canonicalize().unwrap_or(found)
+}
+
+fn punk_project(resolved: &Path) -> PathBuf {
+    let dir = resolved
         .parent()
         .unwrap_or(Path::new("."))
         .to_path_buf();
