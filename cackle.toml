@@ -22,6 +22,8 @@
 [common]
 version = 2
 import_std = ["fs", "net", "process", "env", "terminate"]
+# Check every workspace member, including the punk-ui crates excluded from default-members.
+build_flags = ["--workspace", "--all-targets"]
 
 [sandbox]
 kind = "Bubblewrap"
@@ -649,6 +651,43 @@ allow_apis = ["env", "fs", "path_fs", "net", "process"]
 # reads the Kobo database and copies it into a private temporary snapshot (fs) (reported by cargo acl).
 # env, to name the temporary folder (TMPDIR) in what it asks of the program's lock.
 allow_apis = ["env", "fs", "path_fs"]
+
+[pkg.crossload-ui]
+# Compiles ../../src/Main.punk with `punk build` and generates commands.rs with `punk-project`.
+# Runs unsandboxed (like curl-sys, which also allows `process`): cackle's Bubblewrap sandbox
+# mounts only CARGO_MANIFEST_DIR (ui/.punk/host), masks $HOME and /tmp with tmpfs, and has no
+# portable way to declare relative or env-based read-only binds (cargo-acl 0.9.0 also mangled
+# repeated `--ro-bind` entries in `build.sandbox.extra_args`).
+# Exact paths needed:
+# - read-only: ui/punk.toml, ui/src/*.punk
+# - read-only: the punk install prefix (bin/punk, libexec/punk, libexec/punk-project,
+#   platforms/tui, packages/json) — e.g. ~/.punk, $RUNNER_TEMP/punk, or $PUNK's prefix
+# - writable: OUT_DIR (for libapp.a and commands.rs)
+build.sandbox.kind = "Disabled"
+build.allow_apis = ["env", "fs", "path_fs", "process"]
+build.allow_build_instructions = ["cargo:rustc-link-lib=static=app", "cargo:rustc-link-search=native=*"]
+
+[pkg.ambit-roc-abi]
+# Roc ABI memory layouts, refcounting (unsafe), and OOM/memory-limit exit (terminate).
+allow_unsafe = true
+allow_apis = ["terminate"]
+
+[pkg.pin-project-lite]
+# uses unsafe (copied from punk's platforms/tui/host/cackle.toml).
+allow_unsafe = true
+
+[pkg.punk-tui]
+# Bridges Roc's C ABI for TUI model/view/update cycles (unsafe) and aborts on roc_crashed (terminate).
+allow_unsafe = true
+allow_apis = ["terminate"]
+
+[pkg.tracing]
+# uses unsafe (copied from punk's platforms/tui/host/cackle.toml).
+allow_unsafe = true
+
+[pkg.tracing-attributes]
+# a proc macro (copied from punk's platforms/tui/host/cackle.toml).
+allow_proc_macro = true
 
 [pkg.crossterm_winapi]
 # uses unsafe (reported by cargo acl).

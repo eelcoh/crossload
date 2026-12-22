@@ -67,7 +67,16 @@ target_triple() {
     *) die "no published binary for $machine; build from source instead" ;;
     esac
     case $os in
-    Darwin) printf '%s-apple-darwin\n' "$arch" ;;
+    Darwin)
+        if [ "$arch" = x86_64 ]; then
+            if [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ]; then
+                arch=aarch64
+            else
+                die "no published macOS Intel (x86_64) binary; published macOS binaries are for Apple Silicon (aarch64)"
+            fi
+        fi
+        printf '%s-apple-darwin\n' "$arch"
+        ;;
     Linux)
         [ "$arch" = x86_64 ] ||
             die "no published Linux binary for $arch; build from source instead"

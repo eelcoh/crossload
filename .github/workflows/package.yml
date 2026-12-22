@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, macos-15-intel]
+        os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -110,7 +110,7 @@ jobs:
           libraries; it uses the system C/C++ runtime. `BUILD.json` in the archive
           records the compiler, platform and source revision.
 
-          ## Install on macOS (Apple Silicon; use x86_64-apple-darwin on Intel)
+          ## Install on macOS (Apple Silicon)
 
           ```sh
           NAME=crossload-VERSION-aarch64-apple-darwin

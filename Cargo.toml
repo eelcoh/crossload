@@ -8,6 +8,18 @@ members = [
     "caps/kobo-native",
     "run-crossload",
     "spec",
+    "ui/.punk/host",
+    "ui/host",
+]
+# Keep bare `cargo build` / `cargo test` / `cargo clippy` punk-free until cutover (#12).
+default-members = [
+    "apps/crossload",
+    "caps/adobe",
+    "caps/adobe-native",
+    "caps/kobo",
+    "caps/kobo-native",
+    "run-crossload",
+    "spec",
 ]
 
 [workspace.package]
@@ -34,11 +46,15 @@ ambit-cli             = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c
 ambit-cli-native      = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }   # wiring only
 ambit-cli-sim         = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }   # tests only
 
+punk-tui              = { git = "https://github.com/eelcoh/punk", rev = "0e1ce922d87ab6cf3dd6e20f7da1bad5e0898c87" }
+
 crossload = { path = "apps/crossload" }
 crossload-adobe = { path = "caps/adobe" }
 crossload-adobe-native = { path = "caps/adobe-native" }
 crossload-kobo = { path = "caps/kobo" }
 crossload-kobo-native = { path = "caps/kobo-native" }
+crossload-punk-host = { path = "ui/host" }
+crossload-ui = { path = "ui/.punk/host" }
 
 # Same versions and features as ambit's workspace, so there is one ratatui in the tree.
 ratatui-widgets = { version = "0.3.2", default-features = false }

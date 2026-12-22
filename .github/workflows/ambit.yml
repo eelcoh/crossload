@@ -27,6 +27,21 @@ jobs:
           # Ubuntu restricts unprivileged user namespaces, which Bubblewrap needs.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           cargo install --locked cargo-acl --version 0.9.0
+      - name: Install punk-lang v0.1.10
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=v0.1.10
+          archive="punk-$version-linux-x86_64.tar.gz"
+          sha256="b17c2ad89bffe5faee9bc99fba47f2e903cc1ccb59b163fe295017711a7c68b2"
+          tmp="$RUNNER_TEMP/$archive"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp" \
+            "https://github.com/eelcoh/punk/releases/download/$version/$archive"
+          printf '%s  %s\n' "$sha256" "$tmp" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/punk"
+          tar -xzf "$tmp" -C "$RUNNER_TEMP/punk"
+          rm -f "$tmp"
+          echo "$RUNNER_TEMP/punk/punk-$version-linux-x86_64/bin" >> "$GITHUB_PATH"
       - name: Install cargo-ambit, the same commit as the ambit crates in Cargo.lock
         run: |
           rev=$(grep -o 'git+https://github.com/eelcoh/ambit?rev=[0-9a-f]*#[0-9a-f]*' Cargo.lock \

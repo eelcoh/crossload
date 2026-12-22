@@ -15,6 +15,9 @@ path = "src/main.rs"
 name = "xteink"
 path = "src/compat.rs"
 
+[features]
+punk-ui = ["dep:crossload-punk-host", "dep:crossload-ui", "dep:punk-tui"]
+
 [dependencies]
 ambit-caps.workspace = true
 ambit-caps-dir.workspace = true
@@ -33,6 +36,9 @@ crossload-adobe.workspace = true
 crossload-adobe-native.workspace = true
 crossload-kobo.workspace = true
 crossload-kobo-native.workspace = true
+crossload-punk-host = { workspace = true, optional = true }
+crossload-ui = { workspace = true, optional = true }
+punk-tui = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true

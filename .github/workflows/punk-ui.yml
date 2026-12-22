@@ -38,10 +38,8 @@ jobs:
         run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ui/host
 
-      - name: Check punk UI and run ui/host sim tests
+      - name: Check punk UI, host sim tests, and punk-ui feature build
         shell: bash
         run: |
           set -euo pipefail
@@ -49,6 +47,8 @@ jobs:
           punk fmt --check ui/src/*.punk
           punk check --json ui/src/Main.punk | jq -e '.errors == 0 and .warnings == 0'
           punk check --schema ui/src/Main.punk | grep -q 'src/capabilities.json is up to date'
-          cargo fmt --manifest-path ui/host/Cargo.toml -- --check
-          cargo clippy --locked --all-targets --manifest-path ui/host/Cargo.toml -- -D warnings
-          cargo test --locked --manifest-path ui/host/Cargo.toml
+          cargo fmt --all -- --check
+          cargo clippy --locked --all-targets -p crossload-ui -p crossload-punk-host -- -D warnings
+          cargo test --locked -p crossload-punk-host
+          cargo clippy --locked --all-targets -p crossload-cli --features punk-ui -- -D warnings
+          cargo build --locked --bin crossload -p crossload-cli --features punk-ui

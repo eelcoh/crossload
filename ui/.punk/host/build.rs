@@ -153,10 +153,7 @@ fn resolve_punk(punk: &Path) -> PathBuf {
 }
 
 fn punk_project(resolved: &Path) -> PathBuf {
-    let dir = resolved
-        .parent()
-        .unwrap_or(Path::new("."))
-        .to_path_buf();
+    let dir = resolved.parent().unwrap_or(Path::new(".")).to_path_buf();
     let sibling = dir.join("punk-project");
     if sibling.is_file() {
         sibling
