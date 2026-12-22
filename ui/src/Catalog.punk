@@ -8,6 +8,8 @@ module Catalog exposing
     , chosenIds
     , emptyPlace
     , emptyPlaces
+    , notScannedPlace
+    , notScannedPlaces
     , filterAt
     , filterIndex
     , filterLabel
@@ -81,6 +83,19 @@ emptyPlace =
 emptyPlaces : PlaceStatuses
 emptyPlaces =
     { local = emptyPlace, kobo = emptyPlace, crossPoint = emptyPlace }
+
+
+notScannedPlace : PlaceInfo
+notScannedPlace =
+    { state = "not_scanned", count = 0, unreadable = 0, detail = "" }
+
+
+notScannedPlaces : PlaceStatuses
+notScannedPlaces =
+    { local = notScannedPlace
+    , kobo = notScannedPlace
+    , crossPoint = notScannedPlace
+    }
 
 
 allFilters : List Filter

@@ -568,7 +568,8 @@ fn tui_app(tui: &Tui) -> Result<(TuiApp, Vec<Grant>)> {
             settings,
             ambit_tui_native::StdClock::new(),
         );
-        let colors = punk_tui::Colors::detect(
+        let colors = punk_tui::Colors::detect_env(
+            std::env::var("NO_COLOR").ok().as_deref(),
             std::env::var("COLORTERM").ok().as_deref(),
             std::env::var("TERM").ok().as_deref(),
         );

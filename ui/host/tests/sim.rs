@@ -1160,6 +1160,11 @@ fn first_run_opens_setup_and_esc_skips_to_hint() {
     );
     let setup = sim.screen();
     assert!(setup.contains("Welcome to Crossload"), "{setup}");
+    assert!(setup.contains("Local not scanned"), "{setup}");
+    assert!(
+        setup.contains("Required. Where your own books live"),
+        "{setup}"
+    );
     assert!(setup.contains("~/Books"), "{setup}");
     assert!(setup.contains("Skip setup"), "{setup}");
 
@@ -1175,6 +1180,28 @@ fn first_run_opens_setup_and_esc_skips_to_hint() {
     sim.key(',');
     let reopened = sim.screen();
     assert!(reopened.contains("Welcome to Crossload"), "{reopened}");
+}
+
+#[test]
+fn settings_shows_cli_override_hint_when_given_field_edited() {
+    let fx = Fixture::new();
+    let (mut settings, _config_dir) = settings_fixture(&fx, false, vec![], None);
+    settings.options.given[0] = Some("--browse");
+    let mut sim = Sim::new(
+        crossload_punk_host::init_with_settings(fx.library(), settings, fx.clock.clone()),
+        fx.clock.clone(),
+        100,
+        28,
+    );
+    sim.key(',');
+    sim.key(ambit_tui::Key::ctrl('u'));
+    sim.keys("/elsewhere");
+    let screen = sim.screen();
+    assert!(screen.contains("the command line's applies"), "{screen}");
+    assert!(
+        screen.contains("Started with --browse; that still applies after the restart."),
+        "{screen}"
+    );
 }
 
 #[test]

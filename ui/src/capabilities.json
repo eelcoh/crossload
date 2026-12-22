@@ -5,7 +5,7 @@
     "tui.commands": ["catalog.refresh", "catalog.page", "history.read", "books.plan", "books.copy", "books.copies", "books.remove", "books.edit.open", "books.edit.save", "settings.open", "settings.detect", "settings.test", "settings.save"]
   },
   "uses": [
-    { "capability": "clock", "code": "Clock.every", "file": "Main.punk", "line": 154 },
+    { "capability": "clock", "code": "Clock.every", "file": "Main.punk", "line": 156 },
     { "capability": "command catalog.refresh", "code": "Command.define", "file": "Commands.punk", "line": 197 },
     { "capability": "command catalog.page", "code": "Command.define", "file": "Commands.punk", "line": 204 },
     { "capability": "command history.read", "code": "Command.define", "file": "Commands.punk", "line": 210 },

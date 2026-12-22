@@ -7,6 +7,7 @@ module Settings exposing
     , fromDraft
     , setDetected
     , setField
+    , setFocused
     , setMessage
     , setWorking
     , view
@@ -50,6 +51,7 @@ type alias Form =
     , given : Commands.SettingsValues
     , devices : List Str
     , deviceSelected : Maybe Int
+    , focused : Int
     , message : Str
     , working : Bool
     }
@@ -58,6 +60,7 @@ type alias Form =
 type alias Handlers msg =
     { onChange : Int -> Str -> msg
     , onFocus : Int -> msg
+    , onFocused : Int -> msg
     , onDetect : msg
     , onPickDevice : Int -> msg
     , onCancelDevices : msg
@@ -107,6 +110,7 @@ emptyForm =
     , given = emptyValues
     , devices = []
     , deviceSelected = Nothing
+    , focused = 0
     , message = ""
     , working = False
     }
@@ -127,6 +131,7 @@ fromDraft draft =
     , given = draft.given
     , devices = []
     , deviceSelected = Nothing
+    , focused = 0
     , message = ""
     , working = False
     }
@@ -189,6 +194,11 @@ setField idx val form =
 
         _ ->
             form
+
+
+setFocused : Int -> Form -> Form
+setFocused idx form =
+    { form | focused = idx }
 
 
 setMessage : Str -> Form -> Form
@@ -364,10 +374,14 @@ pathInput handlers elId idx lbl placeholder value mark =
     onChange =
         handlers.onChange
 
+    onFocused =
+        handlers.onFocused
+
     Element.row [Element.width Element.fill, Element.spacing 8]
         [ Input.text
             [ Element.id elId
             , Element.width Element.fill
+            , Events.onFocus (onFocused idx)
             , Events.onKey (fieldKey handlers idx)
             ]
             { onChange = fn v = onChange idx v
@@ -386,9 +400,13 @@ plainInput handlers elId idx lbl placeholder value =
     onChange =
         handlers.onChange
 
+    onFocused =
+        handlers.onFocused
+
     Input.text
         [ Element.id elId
         , Element.width Element.fill
+        , Events.onFocus (onFocused idx)
         , Events.onKey (fieldKey handlers idx)
         ]
         { onChange = fn v = onChange idx v
@@ -396,6 +414,98 @@ plainInput handlers elId idx lbl placeholder value =
         , placeholder = Just (Input.placeholder [] (Element.text placeholder))
         , label = Input.labelLeft [] (Element.el [Font.bold] (Element.text lbl))
         }
+
+
+overriddenNote : Str -> Str -> Str -> Str
+overriddenNote current launched givenFlag =
+    if current /= launched && givenFlag /= "" then
+        "Started with ${givenFlag}; that still applies after the restart."
+
+    else
+        ""
+
+
+rowHint : Form -> Str
+rowHint form =
+    override =
+        case form.focused of
+            0 ->
+                overriddenNote
+                    form.browse
+                    form.launched.browse
+                    form.given.browse
+
+            1 ->
+                overriddenNote
+                    form.output
+                    form.launched.output
+                    form.given.output
+
+            2 ->
+                overriddenNote
+                    form.device
+                    form.launched.device
+                    form.given.device
+
+            4 ->
+                overriddenNote
+                    form.reader
+                    form.launched.reader
+                    form.given.reader
+
+            5 ->
+                overriddenNote
+                    form.copyTo
+                    form.launched.copyTo
+                    form.given.copyTo
+
+            6 ->
+                overriddenNote
+                    form.folder
+                    form.launched.folder
+                    form.given.folder
+
+            _ ->
+                ""
+
+    if override /= "" then
+        override
+
+    else
+        case form.focused of
+            0 ->
+                "Required. Where your own books live. Crossload only ever reads from here."
+
+            1 ->
+                "Required. Where imported and copied-back books are written; created on first import."
+
+            2 ->
+                "Optional. Path to a mounted Kobo, or use Detect mounted Kobo below."
+
+            3 ->
+                "Lists the Kobos mounted when Crossload started."
+
+            4 ->
+                "Optional. The address the reader shows in CrossPoint File Transfer mode."
+
+            5 ->
+                "Optional. A mounted reader card. When set, copies use the card instead of Wi-Fi."
+
+            6 ->
+                "The folder on the reader that books go into; / is the reader's own root."
+
+            7 ->
+                "Asks the reader for its status over Wi-Fi. Nothing is copied."
+
+            8 ->
+                if form.configPath /= "" then
+                    "Writes these settings to ${form.configPath} and starts again with them."
+
+                else
+                    "This session has no settings file to save to."
+
+            _ ->
+                "Closes settings without saving."
 
 
 devicePickerView : Form -> Int -> Element msg
@@ -449,6 +559,9 @@ view handlers state form =
 
 dialogView : Handlers msg -> Form -> Element msg
 dialogView handlers form =
+    onFocused =
+        handlers.onFocused
+
     title =
         if form.firstRun then
             " Welcome to Crossload · Setup "
@@ -501,11 +614,8 @@ dialogView handlers form =
         if form.message /= "" then
             form.message
 
-        else if form.configPath /= "" then
-            "Save writes these settings to ${form.configPath} and restarts with them."
-
         else
-            "This session has no settings file to save to."
+            rowHint form
 
     statusColor =
         if form.working then
@@ -563,6 +673,7 @@ dialogView handlers form =
                     [Input.button
                         [ Element.id "settings-detect"
                         , Border.width 1
+                        , Events.onFocus (onFocused 3)
                         , Events.onKey (buttonKey handlers 3)
                         ]
                         { onPress = Just handlers.onDetect
@@ -597,6 +708,7 @@ dialogView handlers form =
                     [ Input.button
                         [ Element.id "settings-test"
                         , Border.width 1
+                        , Events.onFocus (onFocused 7)
                         , Events.onKey (buttonKey handlers 7)
                         ]
                         { onPress = Just handlers.onTest
@@ -605,6 +717,7 @@ dialogView handlers form =
                     , Input.button
                         [ Element.id "settings-save"
                         , Border.width 1
+                        , Events.onFocus (onFocused 8)
                         , Events.onKey (buttonKey handlers 8)
                         ]
                         { onPress = Just handlers.onSave
@@ -613,6 +726,7 @@ dialogView handlers form =
                     , Input.button
                         [ Element.id "settings-cancel"
                         , Border.width 1
+                        , Events.onFocus (onFocused 9)
                         , Events.onKey (buttonKey handlers 9)
                         ]
                         { onPress = Just handlers.onClose

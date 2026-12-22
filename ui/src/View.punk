@@ -68,6 +68,9 @@ pillView name info =
         "unconfigured" ->
             Element.text "· ${name} not configured"
 
+        "not_scanned" ->
+            Element.text "· ${name} not scanned"
+
         _ ->
             Element.row []
                 [ Element.el [Font.color Theme.yellow] (Element.text "⚠ ")

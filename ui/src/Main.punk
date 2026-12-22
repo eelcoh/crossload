@@ -90,7 +90,7 @@ type alias Model =
 init : (Model, Cmd Msg)
 init =
     ( { books = []
-        , places = Catalog.emptyPlaces
+        , places = Catalog.notScannedPlaces
         , generation = 0
         , reading = Loading
         , busy = NotBusy
@@ -108,9 +108,9 @@ init =
         , settings = Settings.emptyForm
         , skippedSetup = False
         , tick = 0
-        , status = "Discovering books…"
+        , status = "Starting Crossload…"
         }
-    , Command.run Commands.refreshCmd () GotRefresh
+    , Command.run Commands.settingsOpenCmd () GotStartupSettings
     )
 
 
@@ -118,6 +118,7 @@ init =
 
 type Msg
     = Pressed Tui.Key
+    | GotStartupSettings (Result Commands.SettingsDraft Command.Error)
     | GotRefresh (Result Commands.RefreshReply Command.Error)
     | GotPage (Result Commands.PageReply Command.Error)
     | GotHistory (Result (List Commands.HistoryEntry) Command.Error)
@@ -136,6 +137,7 @@ type Msg
     | SaveEdit
     | SettingsChanged Int Str
     | FocusSettingsField Int
+    | SettingsFocused Int
     | DetectKobos
     | PickDetectedDevice Int
     | CancelDevicePicker
@@ -242,6 +244,29 @@ finishLoading model =
 update : Msg -> Model -> (Model, Cmd Msg)
 update msg model =
     case msg of
+        GotStartupSettings (Ok draft) ->
+            if draft.firstRun then
+                ( { model
+                    | places = Catalog.notScannedPlaces
+                    , reading = Ready
+                    , pendingOutcome = Nothing
+                    , overlay = SettingsOverlay Settings.SettingsOpen
+                    , settings = Settings.fromDraft draft
+                    , status = "Setup is open. Choose your folders, or press Esc to browse without saving."
+                    }
+                , Cmd.focus "settings-browse"
+                )
+
+            else
+                startRefresh
+                    "Discovering books…"
+                    { model | places = Catalog.emptyPlaces }
+
+        GotStartupSettings (Err _) ->
+            startRefresh
+                "Discovering books…"
+                { model | places = Catalog.emptyPlaces }
+
         GotRefresh (Ok rep) ->
             next =
                 { model
@@ -717,7 +742,6 @@ update msg model =
                 { model
                     | busy = NotBusy
                     , settings = Settings.setMessage why model.settings
-                    , status = "Error: ${why}"
                 }
 
             if nextModel.pendingQuit then
@@ -743,7 +767,19 @@ update msg model =
         FocusSettingsField idx ->
             case model.overlay of
                 SettingsOverlay Settings.SettingsOpen ->
-                    (model, Cmd.focus (Settings.fieldId idx))
+                    ( { model | settings = Settings.setFocused idx model.settings }
+                    , Cmd.focus (Settings.fieldId idx)
+                    )
+
+                _ ->
+                    (model, Cmd.none)
+
+        SettingsFocused idx ->
+            case model.overlay of
+                SettingsOverlay Settings.SettingsOpen ->
+                    ( { model | settings = Settings.setFocused idx model.settings }
+                    , Cmd.none
+                    )
 
                 _ ->
                     (model, Cmd.none)
@@ -928,7 +964,6 @@ saveSettingsForm model =
         ( { model
             | busy = Configuring
             , settings = Settings.setWorking True "Saving settings…" form
-            , status = "Saving settings…"
             }
         , Command.run Commands.settingsSaveCmd req GotSettingsSaved
         )
@@ -1679,6 +1714,7 @@ settingsHandlers : Settings.Handlers Msg
 settingsHandlers =
     { onChange = SettingsChanged
     , onFocus = FocusSettingsField
+    , onFocused = SettingsFocused
     , onDetect = DetectKobos
     , onPickDevice = PickDetectedDevice
     , onCancelDevices = CancelDevicePicker
