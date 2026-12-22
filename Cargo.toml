@@ -11,6 +11,16 @@ members = [
     "ui/.punk/host",
     "ui/host",
 ]
+# Keep bare `cargo build` / `cargo test` / `cargo clippy` punk-free until cutover (#12).
+default-members = [
+    "apps/crossload",
+    "caps/adobe",
+    "caps/adobe-native",
+    "caps/kobo",
+    "caps/kobo-native",
+    "run-crossload",
+    "spec",
+]
 
 [workspace.package]
 version = "0.3.0"

@@ -652,7 +652,15 @@ allow_apis = ["env", "fs", "path_fs"]
 
 [pkg.crossload-ui]
 # Compiles ../../src/Main.punk with `punk build` and generates commands.rs with `punk-project`.
-# Runs unsandboxed because the per-crate sandbox hides ../../src and the installed punk binary.
+# Runs unsandboxed (like curl-sys, which also allows `process`): cackle's Bubblewrap sandbox
+# mounts only CARGO_MANIFEST_DIR (ui/.punk/host), masks $HOME and /tmp with tmpfs, and has no
+# portable way to declare relative or env-based read-only binds (cargo-acl 0.9.0 also mangled
+# repeated `--ro-bind` entries in `build.sandbox.extra_args`).
+# Exact paths needed:
+# - read-only: ui/punk.toml, ui/src/*.punk
+# - read-only: the punk install prefix (bin/punk, libexec/punk, libexec/punk-project,
+#   platforms/tui, packages/json) — e.g. ~/.punk, $RUNNER_TEMP/punk, or $PUNK's prefix
+# - writable: OUT_DIR (for libapp.a and commands.rs)
 build.sandbox.kind = "Disabled"
 build.allow_apis = ["env", "fs", "path_fs", "process"]
 build.allow_build_instructions = ["cargo:rustc-link-lib=static=app", "cargo:rustc-link-search=native=*"]
