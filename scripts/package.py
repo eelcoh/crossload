@@ -21,7 +21,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_PATHS = (
     "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "mise.toml", "install.sh", "cackle.toml",
-    "apps", "caps", "run-crossload", "spec", "scripts", ".github", ".gitignore", ".containerignore",
+    "apps", "caps", "run-crossload", "spec", "ui", "scripts", ".github", ".gitignore", ".containerignore",
     "Containerfile.build", "README.md", "MANUAL.md", "LICENSE", "THIRD-PARTY.md", "NATIVE-OPTIONS.md", "TUI-ARCHITECTURE.md",
 )
 

@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, macos-15-intel]
+        os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -27,6 +27,30 @@ jobs:
           perl --version
           c++ --version
           python3 --version
+      - name: Install punk-lang v0.1.10
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=v0.1.10
+          if [ "$RUNNER_OS" = Linux ]; then
+            archive="punk-$version-linux-x86_64.tar.gz"
+            sha256="b17c2ad89bffe5faee9bc99fba47f2e903cc1ccb59b163fe295017711a7c68b2"
+            check="sha256sum -c -"
+            dir="punk-$version-linux-x86_64"
+          else
+            archive="punk-$version-macos-aarch64.tar.gz"
+            sha256="a457974fc1180130b315405e685b0497ae446b5463a3885f80d981aa8e01c875"
+            check="shasum -a 256 -c -"
+            dir="punk-$version-macos-aarch64"
+          fi
+          tmp="$RUNNER_TEMP/$archive"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp" \
+            "https://github.com/eelcoh/punk/releases/download/$version/$archive"
+          printf '%s  %s\n' "$sha256" "$tmp" | $check
+          mkdir -p "$RUNNER_TEMP/punk"
+          tar -xzf "$tmp" -C "$RUNNER_TEMP/punk"
+          rm -f "$tmp"
+          echo "$RUNNER_TEMP/punk/$dir/bin" >> "$GITHUB_PATH"
       - name: Install pinned Rust toolchain
         run: rustup show
       - uses: jdx/mise-action@v4
@@ -110,7 +134,7 @@ jobs:
           libraries; it uses the system C/C++ runtime. `BUILD.json` in the archive
           records the compiler, platform and source revision.
 
-          ## Install on macOS (Apple Silicon; use x86_64-apple-darwin on Intel)
+          ## Install on macOS (Apple Silicon)
 
           ```sh
           NAME=crossload-VERSION-aarch64-apple-darwin

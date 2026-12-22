@@ -42,8 +42,8 @@ install -m 755 crossload "$HOME/.local/bin/crossload"
 On macOS use `shasum -a 256 -c FILE.sha256`. The checksum file covers both the
 binary and the corresponding source archive, so pass `--ignore-missing` when
 only one of them was downloaded.
-Apple Silicon packages use `aarch64-apple-darwin`; Intel Macs use
-`x86_64-apple-darwin`.
+Apple Silicon packages use `aarch64-apple-darwin`. Prebuilt Intel macOS
+packages are no longer published.
 
 Mac packages are unsigned and not notarized, which is how Homebrew's own
 formula bottles are distributed too. macOS does not quarantine every download:
@@ -522,7 +522,7 @@ CROSSLOAD_BUILD_BACKEND=native mise run check
 mise run run -- --help
 ```
 
-### Native macOS (Intel or Apple Silicon)
+### Native macOS (Apple Silicon)
 
 Install Xcode Command Line Tools, mise, CMake and rustup:
 
@@ -609,8 +609,8 @@ The packager uses an explicit source-file list; local books, activation exports,
 private state, Git data, and build caches are excluded.
 
 The [package workflow](.github/workflows/package.yml) can be run manually or by
-pushing a `v*` tag. It tests and packages Linux x86-64, macOS Apple Silicon and
-macOS Intel on native runners, and retains build artifacts in Actions. It does
+pushing a `v*` tag. It tests and packages Linux x86-64 and macOS Apple Silicon
+on native runners, and retains build artifacts in Actions. It does
 not publish a GitHub Release. Native macOS builds require running that workflow;
 they cannot be verified from this Linux workspace alone.
 

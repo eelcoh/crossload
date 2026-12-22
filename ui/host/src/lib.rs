@@ -15,7 +15,7 @@
 //!   [`crossload::books::correct`] while leaving the original untouched.
 //! - Mutex discipline: `self.state` is never held across filesystem, device, or network I/O.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use ambit_caps::Clock;
 use crossload::acsm;
@@ -41,6 +41,16 @@ const MAX_SETTINGS_FIELD_BYTES: usize = 1024;
 const PLACES: [Place; 3] = [Place::Local, Place::Kobo, Place::CrossPoint];
 const READER_DEFAULT: &str = "crosspoint.local";
 
+/// Shared handle for reading saved settings after `ambit_tui_native::run` consumes the app.
+#[derive(Clone, Default)]
+pub struct Restart(Arc<Mutex<Option<config::Defaults>>>);
+
+impl Restart {
+    pub fn take(&self) -> Option<config::Defaults> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
 /// Optional configuration/session wiring for the settings dialog (`settings.*`).
 #[derive(Clone, Default)]
 pub struct SettingsHost {
@@ -61,7 +71,6 @@ struct State {
     snapshot: Snapshot,
     entries: Vec<(String, StoredEntry)>,
     books: Vec<BookDto>,
-    restart: Option<config::Defaults>,
 }
 
 /// Implements `crossload_ui::Commands` backed by a real or simulated [`Library`].
@@ -69,6 +78,7 @@ pub struct CatalogHost {
     library: Library,
     settings: SettingsHost,
     state: Mutex<State>,
+    restart: Restart,
 }
 
 impl CatalogHost {
@@ -81,15 +91,21 @@ impl CatalogHost {
             library,
             settings,
             state: Mutex::new(State::default()),
+            restart: Restart::default(),
         }
+    }
+
+    /// Returns a handle that stays readable after the host is moved into `punk_tui::App`.
+    pub fn restart_handle(&self) -> Restart {
+        self.restart.clone()
     }
 
     /// Returns saved settings if the user completed `settings.save` and the host should restart.
     pub fn restart(&self) -> Option<config::Defaults> {
-        self.state
+        self.restart
+            .0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .restart
             .clone()
     }
 
@@ -898,7 +914,7 @@ impl Commands for CatalogHost {
             .save(store)
             .map_err(|e| shorten(&format!("{e:#}"), 200))?;
 
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).restart = Some(defaults);
+        *self.restart.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(defaults);
 
         serde_json::to_string(&SettingsMessageReply {
             message: "Settings saved; starting again with them…".to_string(),
@@ -918,7 +934,20 @@ pub fn init_with_settings(
     settings: SettingsHost,
     clock: impl Clock,
 ) -> punk_tui::App {
-    crossload_ui::init(clock).with_commands(CatalogHost::with_settings(library, settings))
+    init_app(library, settings, clock).0
+}
+
+/// Builds the punk-lang crossload app together with a [`Restart`] handle readable after the host
+/// runtime consumes the app.
+pub fn init_app(
+    library: Library,
+    settings: SettingsHost,
+    clock: impl Clock,
+) -> (punk_tui::App, Restart) {
+    let host = CatalogHost::with_settings(library, settings);
+    let restart = host.restart_handle();
+    let app = crossload_ui::init(clock).with_commands(host);
+    (app, restart)
 }
 
 #[derive(Debug, Deserialize)]

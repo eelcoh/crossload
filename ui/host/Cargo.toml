@@ -5,25 +5,22 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-# Kept outside the root Cargo workspace until #10 folds it behind a `punk-ui` feature flag.
-[workspace]
-
 [dependencies]
-ambit-caps = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }
-ambit-caps-dir = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }
-crossload = { path = "../../apps/crossload" }
-crossload-ui = { path = "../.punk/host" }
-punk-tui = { git = "https://github.com/eelcoh/punk", rev = "0e1ce922d87ab6cf3dd6e20f7da1bad5e0898c87" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-unicode-width = "0.2"
+ambit-caps.workspace = true
+ambit-caps-dir.workspace = true
+crossload.workspace = true
+crossload-ui.workspace = true
+punk-tui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+unicode-width.workspace = true
 
 [dev-dependencies]
-ambit-caps-net = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }
-ambit-caps-sim = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }
-ambit-tui = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }
-ambit-tui-sim = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }
-crossload-adobe = { path = "../../caps/adobe" }
-crossload-kobo = { path = "../../caps/kobo" }
-lopdf = { version = "0.45", default-features = false }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+ambit-caps-net.workspace = true
+ambit-caps-sim.workspace = true
+ambit-tui.workspace = true
+ambit-tui-sim.workspace = true
+crossload-adobe.workspace = true
+crossload-kobo.workspace = true
+lopdf.workspace = true
+zip.workspace = true

@@ -62,18 +62,18 @@ pub struct Config {
     pub unavailable: Vec<(Place, String)>,
 }
 
-/// The capabilities, one per kind of authority:
-/// - `books`, `import`: the books folder and the import folder. Read, and only ever added to.
-/// - `kobo`: a mounted Kobo: its mount (read, added to) and its database (read).
-/// - `card`: a mounted reader card: read, added to, and the one place a book may be deleted.
-/// - `reader`, `reader_files`, `upload`: the reader over Wi-Fi: small requests, whole files,
-///   and its upload WebSocket.
-/// - `adept`: ACSM fulfilment with the installed Adobe/ByteBooks activation.
-/// - `settings`, `state`, `cache`: crossload's own folders for its settings file, the record of
-///   copies, and the identities of books already read.
-/// - `clock`: timestamps and deadlines; `random`: names for uploads in progress.
+/// Assembled runtime pieces shared by the Rust TUI ([`init`]) and the punk-lang TUI host.
+pub struct Parts {
+    pub options: tui::Options,
+    pub library: books::Library,
+    pub store: Option<config::Store>,
+    pub link: crosspoint::Link,
+}
+
+/// Assembles [`Parts`] from capabilities and [`Config`], applying the same destination, store,
+/// cache, and history rules for both TUI front-ends.
 #[allow(clippy::too_many_arguments)]
-pub fn init(
+pub fn assemble(
     clock: impl Clock,
     random: impl Random,
     books: impl DirWrite,
@@ -88,7 +88,7 @@ pub fn init(
     state: Option<impl DirModify>,
     cache: Option<impl DirModify>,
     config: Config,
-) -> Crossload {
+) -> Parts {
     let clock: Arc<dyn Clock> = Arc::new(clock);
     let options = config.options;
     let link = crosspoint::Link {
@@ -153,5 +153,56 @@ pub fn init(
         clock,
         unavailable,
     };
-    Crossload::new(options, library, store, link)
+    Parts {
+        options,
+        library,
+        store,
+        link,
+    }
+}
+
+/// The capabilities, one per kind of authority:
+/// - `books`, `import`: the books folder and the import folder. Read, and only ever added to.
+/// - `kobo`: a mounted Kobo: its mount (read, added to) and its database (read).
+/// - `card`: a mounted reader card: read, added to, and the one place a book may be deleted.
+/// - `reader`, `reader_files`, `upload`: the reader over Wi-Fi: small requests, whole files,
+///   and its upload WebSocket.
+/// - `adept`: ACSM fulfilment with the installed Adobe/ByteBooks activation.
+/// - `settings`, `state`, `cache`: crossload's own folders for its settings file, the record of
+///   copies, and the identities of books already read.
+/// - `clock`: timestamps and deadlines; `random`: names for uploads in progress.
+#[allow(clippy::too_many_arguments)]
+pub fn init(
+    clock: impl Clock,
+    random: impl Random,
+    books: impl DirWrite,
+    import: impl DirWrite,
+    kobo: Option<(impl DirWrite, impl Kobo)>,
+    card: Option<impl DirModify>,
+    reader: impl Http,
+    reader_files: impl Http,
+    upload: impl WebSocket,
+    adept: impl Adept,
+    settings: Option<impl DirModify>,
+    state: Option<impl DirModify>,
+    cache: Option<impl DirModify>,
+    config: Config,
+) -> Crossload {
+    let parts = assemble(
+        clock,
+        random,
+        books,
+        import,
+        kobo,
+        card,
+        reader,
+        reader_files,
+        upload,
+        adept,
+        settings,
+        state,
+        cache,
+        config,
+    );
+    Crossload::new(parts.options, parts.library, parts.store, parts.link)
 }

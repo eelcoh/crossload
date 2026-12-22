@@ -135,7 +135,7 @@ The user confirmed a live Linux ACSM import and successful reading on CrossPoint
 1.6.0 on the Xteink X4. WebSocket transfer now stages uploads and verifies them
 before publishing; a 3,054,220-byte book was verified and read on the device.
 Mounted-card copy and source/binary packaging are implemented. The package
-workflow targets Linux x86-64 and Intel/Apple Silicon macOS. Linux archives are
+workflow targets Linux x86-64 and Apple Silicon macOS. Linux archives are
 built locally; macOS still needs native CI execution. A TUI now provides local/Kobo browsing, search, background import/transfer and
 stage progress through the same backends. Author/title folders and X4 image
 optimization are implemented and confirmed on the physical reader.

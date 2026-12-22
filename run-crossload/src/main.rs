@@ -391,17 +391,32 @@ fn run_tui(
                 }
             }
         }
-        let app = ambit_tui_native::run(app, ambit_tui_native::Options::default())?;
-        match app.restart() {
+        #[cfg(not(feature = "punk-ui"))]
+        let restart_to = {
+            let app = ambit_tui_native::run(app, ambit_tui_native::Options::default())?;
+            app.restart()
+        };
+        #[cfg(feature = "punk-ui")]
+        let restart_to = {
+            let (app, restart) = app;
+            ambit_tui_native::run(app, ambit_tui_native::Options::default())?;
+            restart.take()
+        };
+        match restart_to {
             Some(saved) => tui = restart(saved)?,
             None => return Ok(None),
         }
     }
 }
 
+#[cfg(not(feature = "punk-ui"))]
+type TuiApp = crossload::Crossload;
+#[cfg(feature = "punk-ui")]
+type TuiApp = (punk_tui::App, crossload_punk_host::Restart);
+
 /// The terminal interface, and what it reaches: for the lock, and to check new settings against
 /// it.
-fn tui_app(tui: &Tui) -> Result<(crossload::Crossload, Vec<Grant>)> {
+fn tui_app(tui: &Tui) -> Result<(TuiApp, Vec<Grant>)> {
     let browse = absolute(&tui.browse);
     let output = absolute(&tui.output);
     let unavailable = vec![];
@@ -500,6 +515,15 @@ fn tui_app(tui: &Tui) -> Result<(crossload::Crossload, Vec<Grant>)> {
         grants.extend(caps.grants());
     }
 
+    let config = crossload::Config {
+        options,
+        settings: tui.settings.clone(),
+        reader: tui.send_to.clone().map(|a| (a, tui.folder.clone())),
+        websocket_port: WEBSOCKET_PORT,
+        settings_file,
+        unavailable,
+    };
+    #[cfg(not(feature = "punk-ui"))]
     let app = crossload::init(
         ambit_tui_native::StdClock::new(),
         ambit_tui_native::OsRandom,
@@ -514,15 +538,42 @@ fn tui_app(tui: &Tui) -> Result<(crossload::Crossload, Vec<Grant>)> {
         Some(settings_dir),
         state,
         cache,
-        crossload::Config {
-            options,
-            settings: tui.settings.clone(),
-            reader: tui.send_to.clone().map(|a| (a, tui.folder.clone())),
-            websocket_port: WEBSOCKET_PORT,
-            settings_file,
-            unavailable,
-        },
+        config,
     );
+    #[cfg(feature = "punk-ui")]
+    let app = {
+        let parts = crossload::assemble(
+            ambit_tui_native::StdClock::new(),
+            ambit_tui_native::OsRandom,
+            books,
+            import,
+            kobo,
+            card,
+            control,
+            files,
+            upload,
+            adept,
+            Some(settings_dir),
+            state,
+            cache,
+            config,
+        );
+        let settings = crossload_punk_host::SettingsHost {
+            options: parts.options,
+            store: parts.store,
+            link: Some(parts.link),
+        };
+        let (app, restart) = crossload_punk_host::init_app(
+            parts.library,
+            settings,
+            ambit_tui_native::StdClock::new(),
+        );
+        let colors = punk_tui::Colors::detect(
+            std::env::var("COLORTERM").ok().as_deref(),
+            std::env::var("TERM").ok().as_deref(),
+        );
+        (app.with_colors(colors), restart)
+    };
     Ok((app, grants))
 }
 
