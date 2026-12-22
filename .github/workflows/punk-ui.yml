@@ -52,3 +52,4 @@ jobs:
           cargo test --locked -p crossload-punk-host
           cargo clippy --locked --all-targets -p crossload-cli --features punk-ui -- -D warnings
           cargo build --locked --bin crossload -p crossload-cli --features punk-ui
+          python3 scripts/test-tui.py --punk-ui target/debug/crossload
