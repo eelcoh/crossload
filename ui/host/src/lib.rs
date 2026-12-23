@@ -18,6 +18,7 @@
 use std::sync::{Arc, Mutex};
 
 use ambit_caps::Clock;
+use crossload::Options;
 use crossload::acsm;
 use crossload::books::{self, Book, Library, Place, Scan, Snapshot};
 use crossload::cache;
@@ -27,7 +28,6 @@ use crossload::format::Format;
 use crossload::history;
 use crossload::metadata;
 use crossload::pdf::Verdict;
-use crossload::tui::Options;
 use crossload_ui::{Commands, WithCommands};
 use punk_tui::{Cancel, Job};
 use serde::{Deserialize, Serialize};

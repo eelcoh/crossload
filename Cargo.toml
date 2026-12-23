@@ -11,16 +11,6 @@ members = [
     "ui/.punk/host",
     "ui/host",
 ]
-# Keep bare `cargo build` / `cargo test` / `cargo clippy` punk-free until cutover (#12).
-default-members = [
-    "apps/crossload",
-    "caps/adobe",
-    "caps/adobe-native",
-    "caps/kobo",
-    "caps/kobo-native",
-    "run-crossload",
-    "spec",
-]
 
 [workspace.package]
 version = "0.3.0"
@@ -41,7 +31,7 @@ ambit-caps-dir-native = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c
 ambit-caps-ws-native  = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }   # wiring only
 ambit-lockdown        = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }   # wiring and native caps only
 ambit-caps-sim        = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }   # spec only
-ambit-tui-sim         = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }   # spec only
+ambit-tui-sim         = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }   # spec and ui/host tests
 ambit-cli             = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }
 ambit-cli-native      = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }   # wiring only
 ambit-cli-sim         = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }   # tests only
@@ -55,9 +45,6 @@ crossload-kobo = { path = "caps/kobo" }
 crossload-kobo-native = { path = "caps/kobo-native" }
 crossload-punk-host = { path = "ui/host" }
 crossload-ui = { path = "ui/.punk/host" }
-
-# Same versions and features as ambit's workspace, so there is one ratatui in the tree.
-ratatui-widgets = { version = "0.3.2", default-features = false }
 
 anyhow = "1"
 # The builder only, rendering to text: nothing asked of the terminal or the environment.

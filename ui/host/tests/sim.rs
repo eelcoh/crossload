@@ -1081,7 +1081,7 @@ fn settings_fixture(
     use ambit_caps_sim::{SeededRandom, SimHttp, SimWebSocket};
     use crossload::config::{self, Defaults};
     use crossload::crosspoint::Link;
-    use crossload::tui::{Opened, Options};
+    use crossload::{Opened, Options};
 
     let config_dir = SimDir::new();
     let store = config::Store {
@@ -1136,7 +1136,6 @@ fn settings_fixture(
             card: None,
         },
         given: [None; 6],
-        color: true,
     };
     (
         crossload_punk_host::SettingsHost {

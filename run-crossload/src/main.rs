@@ -1,6 +1,7 @@
 // Wiring: which folders, devices and endpoints crossload gets, and with which scope. This file is
-// the review surface for what the app can do; everything it does goes through `crossload::init`
-// (the terminal interface) or `crossload::cli::init` (the command line), with what is opened here.
+// the review surface for what the app can do; everything it does goes through `crossload::assemble`
+// + `crossload_punk_host::init_app` (the punk-lang terminal interface) or `crossload::cli::init`
+// (the command line), with what is opened here.
 // On Linux the program is then locked to what was opened (`lock_cli`, `run_tui`): the operating
 // system refuses the rest.
 
@@ -391,12 +392,6 @@ fn run_tui(
                 }
             }
         }
-        #[cfg(not(feature = "punk-ui"))]
-        let restart_to = {
-            let app = ambit_tui_native::run(app, ambit_tui_native::Options::default())?;
-            app.restart()
-        };
-        #[cfg(feature = "punk-ui")]
         let restart_to = {
             let (app, restart) = app;
             ambit_tui_native::run(app, ambit_tui_native::Options::default())?;
@@ -409,9 +404,6 @@ fn run_tui(
     }
 }
 
-#[cfg(not(feature = "punk-ui"))]
-type TuiApp = crossload::Crossload;
-#[cfg(feature = "punk-ui")]
 type TuiApp = (punk_tui::App, crossload_punk_host::Restart);
 
 /// The terminal interface, and what it reaches: for the lock, and to check new settings against
@@ -426,7 +418,7 @@ fn tui_app(tui: &Tui) -> Result<(TuiApp, Vec<Grant>)> {
     // The import folder is the one place crossload creates for itself, when the first book is
     // added to it.
     let import_exists = output.is_dir();
-    let opened = crossload::tui::Opened {
+    let opened = crossload::Opened {
         books: browse.is_dir(),
         import: import_exists,
         kobo: tui
@@ -447,7 +439,7 @@ fn tui_app(tui: &Tui) -> Result<(TuiApp, Vec<Grant>)> {
     let (http, ws) = reader_scope(address.as_ref());
     let paths = &tui.paths;
     let (settings_dir, settings_file) = paths.settings()?;
-    let options = crossload::tui::Options {
+    let options = crossload::Options {
         config: paths.config.display().to_string(),
         home: paths.home.as_ref().map(|h| h.display().to_string()),
         first_run: tui.first_run,
@@ -467,7 +459,6 @@ fn tui_app(tui: &Tui) -> Result<(TuiApp, Vec<Grant>)> {
         kobos: detect_kobos(),
         opened,
         given: tui.given,
-        color: std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty()),
     };
     let kobo = tui
         .device
@@ -523,8 +514,7 @@ fn tui_app(tui: &Tui) -> Result<(TuiApp, Vec<Grant>)> {
         settings_file,
         unavailable,
     };
-    #[cfg(not(feature = "punk-ui"))]
-    let app = crossload::init(
+    let parts = crossload::assemble(
         ambit_tui_native::StdClock::new(),
         ambit_tui_native::OsRandom,
         books,
@@ -540,41 +530,19 @@ fn tui_app(tui: &Tui) -> Result<(TuiApp, Vec<Grant>)> {
         cache,
         config,
     );
-    #[cfg(feature = "punk-ui")]
-    let app = {
-        let parts = crossload::assemble(
-            ambit_tui_native::StdClock::new(),
-            ambit_tui_native::OsRandom,
-            books,
-            import,
-            kobo,
-            card,
-            control,
-            files,
-            upload,
-            adept,
-            Some(settings_dir),
-            state,
-            cache,
-            config,
-        );
-        let settings = crossload_punk_host::SettingsHost {
-            options: parts.options,
-            store: parts.store,
-            link: Some(parts.link),
-        };
-        let (app, restart) = crossload_punk_host::init_app(
-            parts.library,
-            settings,
-            ambit_tui_native::StdClock::new(),
-        );
-        let colors = punk_tui::Colors::detect_env(
-            std::env::var("NO_COLOR").ok().as_deref(),
-            std::env::var("COLORTERM").ok().as_deref(),
-            std::env::var("TERM").ok().as_deref(),
-        );
-        (app.with_colors(colors), restart)
+    let settings = crossload_punk_host::SettingsHost {
+        options: parts.options,
+        store: parts.store,
+        link: Some(parts.link),
     };
+    let (app, restart) =
+        crossload_punk_host::init_app(parts.library, settings, ambit_tui_native::StdClock::new());
+    let colors = punk_tui::Colors::detect_env(
+        std::env::var("NO_COLOR").ok().as_deref(),
+        std::env::var("COLORTERM").ok().as_deref(),
+        std::env::var("TERM").ok().as_deref(),
+    );
+    let app = (app.with_colors(colors), restart);
     Ok((app, grants))
 }
 

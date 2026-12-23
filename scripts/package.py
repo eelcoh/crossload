@@ -101,7 +101,7 @@ def package(output):
             raise RuntimeError(resolved.stderr)
         rebuild = """Rebuild this source archive
 ===========================
-Install the toolchain in rust-toolchain.toml and C/C++ compiler, Make, CMake,
+Install the toolchain in rust-toolchain.toml, punk-lang v0.1.10, and C/C++ compiler, Make, CMake,
 Perl, and pkg-config (see README.md). All Cargo and native library sources are
 included; edit caps/adobe-native/native/vendor or vendor as needed to rebuild with modified
 libraries. Then run from this directory:

@@ -38,22 +38,6 @@ pub struct Copy {
     #[serde(skip)]
     variants: Vec<(String, Option<String>)>,
 }
-#[cfg(test)]
-/// A copy for interface tests, which cannot see how matching is stored.
-pub(crate) fn copy(place: Place, path: &str, size: u64, locked: bool) -> Copy {
-    Copy {
-        place,
-        format: Format::of(path).unwrap_or_default(),
-        verdict: None,
-        path: path.to_owned(),
-        size,
-        sha: format!("sha-of-{path}"),
-        resources: None,
-        optimized: false,
-        locked,
-        variants: vec![],
-    }
-}
 // Not Eq: a series index is a number that may be 1.5, and books are compared
 // by their copies rather than looked up in a set.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]

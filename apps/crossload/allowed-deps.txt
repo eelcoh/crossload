@@ -21,7 +21,6 @@ comfy-table
 ambit-caps
 ambit-caps-dir
 ambit-caps-net
-ambit-tui
 http
 bytes
 itoa
@@ -36,7 +35,6 @@ serde
 serde_core
 serde_json
 memchr
-ryu
 zmij
 roxmltree
 
@@ -84,7 +82,6 @@ crc32fast
 miniz_oxide
 adler2
 simd-adler32
-zlib-rs
 zopfli
 
 # Device copies: JPEG/PNG decoding and resizing (image, png, jpeg) (as before)
@@ -92,7 +89,6 @@ image
 bytemuck
 byteorder-lite
 num-traits
-libm
 png
 fdeflate
 moxcms
@@ -131,7 +127,6 @@ tinyvec
 weezl
 log
 const-oid
-subtle
 alloc-no-stdlib
 alloc-stdlib
 brotli-decompressor
@@ -141,44 +136,22 @@ multiversion_no_op
 simdutf8
 bumpalo
 
-# ratatui, as for ambit's todo example
-allocator-api2
-castaway
-compact_str
-either
-foldhash
-itertools
-kasuari
-line-clipping
-lru
-ratatui-core
-ratatui-widgets
-static_assertions
-strum
+# text width and segmentation (comfy-table)
 thiserror
 unicode-segmentation
-unicode-truncate
 unicode-width
-indoc
-instability
 scopeguard
 
-# Build time: proc macros and build scripts (serde_derive, ratatui's, zerovec's, lopdf's
+# Build time: proc macros and build scripts (serde_derive, zerovec's, lopdf's
 # multiversion) and their helpers. They run with full authority at build time
 autocfg
-darling
-darling_core
-darling_macro
 displaydoc
-heck
-ident_case
 multiversion-macros
 proc-macro2
 quote
 rustversion
 serde_derive
 strsim
-strum_macros
 syn
 synstructure
 thiserror-impl
