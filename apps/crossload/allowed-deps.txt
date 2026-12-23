@@ -82,6 +82,7 @@ crc32fast
 miniz_oxide
 adler2
 simd-adler32
+zlib-rs
 zopfli
 
 # Device copies: JPEG/PNG decoding and resizing (image, png, jpeg) (as before)
@@ -89,6 +90,7 @@ image
 bytemuck
 byteorder-lite
 num-traits
+libm
 png
 fdeflate
 moxcms
@@ -118,6 +120,8 @@ nom
 indexmap
 equivalent
 hashbrown
+allocator-api2
+foldhash
 rangemap
 stringprep
 unicode-bidi
@@ -127,6 +131,7 @@ tinyvec
 weezl
 log
 const-oid
+subtle
 alloc-no-stdlib
 alloc-stdlib
 brotli-decompressor
