@@ -8,7 +8,7 @@ What each program built here contains, and what runs while it's built. Generated
 
 ## `crossload`, `xteink` (crossload-cli, for x86_64-unknown-linux-gnu)
 
-258 crates ship: 5 from this workspace, 253 from outside it with 2,185,968 lines of Rust. 40 more run at build time.
+263 crates ship: 7 from this workspace, 256 from outside it with 2,173,702 lines of Rust. 41 more run at build time.
 
 | ships | version | from | lines | may use | build script may use |
 |---|---|---|--:|---|---|
@@ -17,6 +17,8 @@ What each program built here contains, and what runs while it's built. Generated
 | crossload-adobe-native | 0.3.0 | workspace | - | unsafe, fs, path_fs | env |
 | crossload-kobo | 0.3.0 | workspace | - |  | - |
 | crossload-kobo-native | 0.3.0 | workspace | - | env, fs, path_fs | - |
+| crossload-punk-host | 0.1.0 | workspace | - |  | - |
+| crossload-ui | 0.1.0 | workspace | - |  | env, fs, path_fs, process |
 | adler2 | 2.0.1 | crates.io | 402 |  | - |
 | aes | 0.8.4 | crates.io | 5,617 | unsafe | - |
 | aes | 0.9.3 | crates.io | 3,635 | unsafe | - |
@@ -36,6 +38,7 @@ What each program built here contains, and what runs while it's built. Generated
 | ambit-cli | 0.1.0 | git github.com/eelcoh/ambit | 236 |  | - |
 | ambit-cli-native | 0.1.0 | git github.com/eelcoh/ambit | 53 | env, terminate | - |
 | ambit-lockdown | 0.1.0 | git github.com/eelcoh/ambit | 438 | env, fs, process, terminate | - |
+| ambit-roc-abi | 0.1.0 | git github.com/eelcoh/ambit | 3,128 | unsafe, terminate | - |
 | ambit-tui | 0.1.0 | git github.com/eelcoh/ambit | 158 |  | - |
 | ambit-tui-native | 0.1.0 | git github.com/eelcoh/ambit | 352 |  | - |
 | anstyle | 1.0.14 | crates.io | 1,472 | unsafe | - |
@@ -147,7 +150,6 @@ What each program built here contains, and what runs while it's built. Generated
 | libm | 0.2.16 | crates.io | 18,036 | unsafe | env |
 | libsqlite3-sys | 0.30.1 | crates.io | 24,247 | unsafe | env, fs |
 | libz-sys | 1.1.29 | crates.io | 1,126 | unsafe | env, fs, process |
-| line-clipping | 0.3.8 | crates.io | 820 |  | - |
 | linux-raw-sys | 0.12.1 | crates.io | 479,351 | unsafe | - |
 | litemap | 0.8.3 | crates.io | 2,902 |  | - |
 | lock_api | 0.4.14 | crates.io | 5,000 | unsafe | - |
@@ -178,11 +180,14 @@ What each program built here contains, and what runs while it's built. Generated
 | pbkdf2 | 0.12.2 | crates.io | 468 |  | - |
 | pem-rfc7468 | 0.7.0 | crates.io | 893 | unsafe | - |
 | percent-encoding | 2.3.2 | crates.io | 621 | unsafe | - |
+| pin-project-lite | 0.2.19 | crates.io | 1,756 | unsafe | - |
 | pkcs1 | 0.7.5 | crates.io | 1,058 |  | - |
 | pkcs8 | 0.10.2 | crates.io | 756 |  | - |
 | png | 0.18.1 | crates.io | 11,369 |  | - |
 | potential_utf | 0.1.6 | crates.io | 743 | unsafe | - |
 | ppv-lite86 | 0.2.21 | crates.io | 3,642 | unsafe | - |
+| punk-tui | 0.1.0 | git github.com/eelcoh/punk | 2,872 | unsafe, terminate | - |
+| punk-ui-layout | 0.1.0 | git github.com/eelcoh/punk | 1,833 |  | - |
 | pxfm | 0.1.30 | crates.io | 97,018 | unsafe | - |
 | quick-xml | 0.36.2 | crates.io | 26,106 |  | - |
 | rand | 0.10.3 | crates.io | 9,400 | unsafe | - |
@@ -196,7 +201,6 @@ What each program built here contains, and what runs while it's built. Generated
 | rangemap | 1.8.0 | crates.io | 6,120 |  | - |
 | ratatui-core | 0.1.2 | crates.io | 23,757 |  | - |
 | ratatui-crossterm | 0.1.2 | crates.io | 1,103 |  | - |
-| ratatui-widgets | 0.3.2 | crates.io | 27,867 |  | - |
 | ring | 0.17.14 | crates.io | 22,730 | unsafe | env, fs, process |
 | roxmltree | 0.20.0 | crates.io | 4,552 |  | - |
 | rsa | 0.9.10 | crates.io | 5,514 |  | - |
@@ -238,6 +242,7 @@ What each program built here contains, and what runs while it's built. Generated
 | thread_local | 1.1.10 | crates.io | 1,034 | unsafe | - |
 | tinystr | 0.8.4 | crates.io | 2,174 | unsafe | - |
 | tinyvec | 1.13.3 | crates.io | 5,790 |  | - |
+| tracing | 0.1.44 | crates.io | 6,832 | unsafe | - |
 | tracing-core | 0.1.36 | crates.io | 5,617 | unsafe | - |
 | tracing-log | 0.2.0 | crates.io | 1,303 | unsafe | - |
 | tracing-subscriber | 0.3.23 | crates.io | 21,069 | unsafe | - |
@@ -307,6 +312,7 @@ What each program built here contains, and what runs while it's built. Generated
 | synstructure | 0.13.2 | crates.io | 2,691 | unsafe |
 | thiserror-impl | 1.0.69 | crates.io | 1,904 | unsafe, proc macro |
 | thiserror-impl | 2.0.20 | crates.io | 2,253 | unsafe, proc macro |
+| tracing-attributes | 0.1.31 | crates.io | 1,960 | proc macro |
 | unicode-ident | 1.0.24 | crates.io | 921 | unsafe |
 | vcpkg | 0.2.15 | crates.io | 1,748 | env, fs, path_fs |
 | version_check | 0.9.5 | crates.io | 1,146 | env, process |

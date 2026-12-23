@@ -27,6 +27,31 @@ jobs:
           perl --version
           c++ --version
           python3 --version
+      - name: Install punk-lang v0.1.10
+        shell: bash
+        env:
+          PUNK_VERSION: v0.1.10
+          PUNK_LINUX_SHA256: b17c2ad89bffe5faee9bc99fba47f2e903cc1ccb59b163fe295017711a7c68b2
+          PUNK_MACOS_SHA256: a457974fc1180130b315405e685b0497ae446b5463a3885f80d981aa8e01c875
+        run: |
+          set -euo pipefail
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            archive="punk-$PUNK_VERSION-linux-x86_64.tar.gz"
+            sha256="$PUNK_LINUX_SHA256"
+            check_cmd="sha256sum -c -"
+          else
+            archive="punk-$PUNK_VERSION-macos-aarch64.tar.gz"
+            sha256="$PUNK_MACOS_SHA256"
+            check_cmd="shasum -a 256 -c -"
+          fi
+          tmp="$RUNNER_TEMP/$archive"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp" \
+            "https://github.com/eelcoh/punk/releases/download/$PUNK_VERSION/$archive"
+          printf '%s  %s\n' "$sha256" "$tmp" | $check_cmd
+          mkdir -p "$RUNNER_TEMP/punk"
+          tar -xzf "$tmp" -C "$RUNNER_TEMP/punk"
+          rm -f "$tmp"
+          echo "$RUNNER_TEMP/punk/punk-$PUNK_VERSION-${archive#punk-$PUNK_VERSION-}" | sed 's/\.tar\.gz$/\/bin/' >> "$GITHUB_PATH"
       - name: Install pinned Rust toolchain
         run: rustup show
       - uses: jdx/mise-action@v4

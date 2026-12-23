@@ -172,8 +172,8 @@ impl World {
     }
 
     /// The interface's options, naming the places this world has.
-    pub fn options(&self) -> crossload::tui::Options {
-        crossload::tui::Options {
+    pub fn options(&self) -> crossload::Options {
+        crossload::Options {
             config: "/home/reader/.config/crossload/config.json".into(),
             home: Some("/home/reader".into()),
             first_run: false,
@@ -185,22 +185,21 @@ impl World {
             folder: "/".into(),
             defaults: Default::default(),
             kobos: vec![],
-            opened: crossload::tui::Opened {
+            opened: crossload::Opened {
                 books: true,
                 import: true,
                 kobo: self.places.kobo.then_some(true),
                 card: self.places.card.then_some(true),
             },
             given: [None; 6],
-            color: true,
         }
     }
 
     /// The whole interface on the sim terminal, with these options.
-    pub fn start_with(&self, options: crossload::tui::Options) -> Sim<crossload::Crossload> {
+    pub fn start_with(&self, options: crossload::Options) -> Started {
         let reader =
             (self.places.wifi && !self.places.card).then(|| (IP.to_string(), "/".to_string()));
-        let app = crossload::init(
+        let parts = crossload::assemble(
             self.clock.clone(),
             SeededRandom::new(7),
             self.books.clone(),
@@ -225,11 +224,47 @@ impl World {
                 unavailable: vec![],
             },
         );
-        Sim::new(app, self.clock.clone(), 120, 30)
+        let settings = crossload_punk_host::SettingsHost {
+            options: parts.options,
+            store: parts.store,
+            link: Some(parts.link),
+        };
+        let (app, restart) =
+            crossload_punk_host::init_app(parts.library, settings, self.clock.clone());
+        Started {
+            sim: Sim::new(app, self.clock.clone(), 120, 30),
+            restart,
+        }
     }
 
     /// The whole interface on the sim terminal.
-    pub fn start(&self) -> Sim<crossload::Crossload> {
+    pub fn start(&self) -> Started {
         self.start_with(self.options())
+    }
+}
+
+/// Running punk-lang TUI under `ambit-tui-sim`, paired with its restart handle.
+pub struct Started {
+    sim: Sim<punk_tui::App>,
+    restart: crossload_punk_host::Restart,
+}
+
+impl Started {
+    /// Returns saved settings if the user completed `settings.save` and asked to restart.
+    pub fn restart(&self) -> Option<crossload::config::Defaults> {
+        self.restart.take()
+    }
+}
+
+impl std::ops::Deref for Started {
+    type Target = Sim<punk_tui::App>;
+    fn deref(&self) -> &Self::Target {
+        &self.sim
+    }
+}
+
+impl std::ops::DerefMut for Started {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.sim
     }
 }

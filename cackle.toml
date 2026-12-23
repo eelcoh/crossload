@@ -22,7 +22,7 @@
 [common]
 version = 2
 import_std = ["fs", "net", "process", "env", "terminate"]
-# Check every workspace member, including the punk-ui crates excluded from default-members.
+# Check every workspace member and test target.
 build_flags = ["--workspace", "--all-targets"]
 
 [sandbox]

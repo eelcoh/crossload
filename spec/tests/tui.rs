@@ -177,21 +177,19 @@ fn saving_settings_writes_them_and_starts_again_with_them() {
     let world = World::new();
     let mut sim = world.start();
     sim.key(',');
-    assert!(sim.screen().contains("Books folder"), "{}", sim.screen());
-    // A new import folder, typed in.
+    assert!(sim.screen().contains("Books *"), "{}", sim.screen());
+    // A new import folder, typed directly in the focused input.
     sim.key(KeyCode::Down)
-        .key('e')
         .key(Key::ctrl('u'))
         .keys("~/Elsewhere")
-        .key(KeyCode::Enter);
-    sim.key(Key::ctrl('s'));
+        .key(Key::ctrl('s'));
     assert!(sim.quit(), "{}", sim.screen());
     let saved: serde_json::Value =
         serde_json::from_slice(&world.settings_dir.read("config.json").unwrap()).unwrap();
     assert_eq!(saved["browse"], BOOKS);
     assert_eq!(saved["output"], "/home/reader/Elsewhere");
     // The app says what to start again with, as native `run` hands it back.
-    let restart = sim.into_app().restart().expect("a restart");
+    let restart = sim.restart().expect("a restart");
     assert_eq!(restart.output.as_deref(), Some("/home/reader/Elsewhere"));
     assert_eq!(restart.browse.as_deref(), Some(BOOKS));
 }
@@ -202,7 +200,7 @@ fn a_plain_quit_asks_for_no_restart() {
     let mut sim = world.start();
     sim.key('q');
     assert!(sim.quit());
-    assert!(sim.into_app().restart().is_none());
+    assert!(sim.restart().is_none());
 }
 
 #[test]
@@ -242,16 +240,13 @@ fn the_reader_connection_test_asks_for_its_status_and_never_uploads() {
     world.places.wifi = true;
     let mut sim = world.start();
     sim.key(',');
-    // Row 4: the reader's address, typed in.
-    for _ in 0..3 {
+    // Index 4: reader address (0=Books, 1=Import, 2=Kobo, 3=Detect, 4=Reader).
+    for _ in 0..4 {
         sim.key(KeyCode::Down);
     }
-    sim.key('e')
-        .key(Key::ctrl('u'))
-        .keys(spec::reader::IP)
-        .key(KeyCode::Enter);
-    // Row 7: test the connection.
-    for _ in 0..2 {
+    sim.key(Key::ctrl('u')).keys(spec::reader::IP);
+    // Index 7: test reader connection button.
+    for _ in 0..3 {
         sim.key(KeyCode::Down);
     }
     sim.key(KeyCode::Enter);

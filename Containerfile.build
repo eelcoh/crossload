@@ -1,3 +1,14 @@
 FROM docker.io/library/rust:1-bookworm
-RUN apt-get update && apt-get install -y --no-install-recommends cmake && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates cmake curl && rm -rf /var/lib/apt/lists/*
+RUN set -eu; \
+    version=v0.1.10; \
+    archive="punk-$version-linux-x86_64.tar.gz"; \
+    sha256="b17c2ad89bffe5faee9bc99fba47f2e903cc1ccb59b163fe295017711a7c68b2"; \
+    curl --proto '=https' --tlsv1.2 -fsSL -o "/tmp/$archive" \
+      "https://github.com/eelcoh/punk/releases/download/$version/$archive"; \
+    echo "$sha256  /tmp/$archive" | sha256sum -c -; \
+    mkdir -p /opt/punk; \
+    tar -xzf "/tmp/$archive" -C /opt/punk --strip-components=1; \
+    rm -f "/tmp/$archive"
+ENV PATH="/opt/punk/bin:${PATH}"
 WORKDIR /work

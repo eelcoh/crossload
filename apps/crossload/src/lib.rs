@@ -1,7 +1,7 @@
 //! Crossload: one library across this computer, a Kobo and a CrossPoint reader.
 //!
-//! All authority comes in through [`init`], one capability per kind: the folders it may read and
-//! add to, the reader's card (the one place it may delete from), the Kobo's mount and database,
+//! All authority comes in through [`assemble`], one capability per kind: the folders it may read
+//! and add to, the reader's card (the one place it may delete from), the Kobo's mount and database,
 //! the reader over Wi-Fi, ACSM fulfilment, its own settings, state and cache folders, the clock
 //! and randomness. The command line ([`cli`], on ambit's cli platform) gets its capabilities from
 //! its own `init`: only what the user named on it, and the defaults saved for each kind.
@@ -33,7 +33,6 @@ pub mod pdf;
 pub mod prepare;
 pub mod profile;
 pub mod sync;
-pub mod tui;
 
 use std::sync::Arc;
 
@@ -44,13 +43,46 @@ use crossload_adobe::Adept;
 use crossload_kobo::Kobo;
 
 pub use books::Place;
-pub use tui::{Crossload, Msg};
+
+/// What the interface shows about where things are. Names only: the folders
+/// and devices themselves come in as capabilities.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// The settings file, for messages.
+    pub config: String,
+    pub home: Option<String>,
+    pub first_run: bool,
+    pub browse: String,
+    pub output: String,
+    pub device: Option<String>,
+    pub send_to: Option<String>,
+    pub copy_to: Option<String>,
+    pub folder: String,
+    /// The saved settings, carried through a save of the settings panel.
+    pub defaults: config::Defaults,
+    /// Kobos the wiring found mounted at launch, for the settings panel.
+    pub kobos: Vec<String>,
+    /// Which configured places the wiring could open at launch.
+    pub opened: Opened,
+    /// The settings the command line gave, by option, in the settings panel's order
+    /// ([`cli::Tui::given`]): they keep that value after a restart.
+    pub given: [Option<&'static str>; 6],
+}
+
+/// Which configured places the wiring could open at launch.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Opened {
+    pub books: bool,
+    pub import: bool,
+    pub kobo: Option<bool>,
+    pub card: Option<bool>,
+}
 
 /// Settings from the command line and the settings file. Authority is not in here: that's
-/// `init`'s other parameters.
+/// `assemble`'s other parameters.
 pub struct Config {
     /// What the interface shows about each place.
-    pub options: tui::Options,
+    pub options: Options,
     pub settings: books::Settings,
     /// The reader's address and its base folder, when one is configured.
     pub reader: Option<(String, String)>,
@@ -62,16 +94,16 @@ pub struct Config {
     pub unavailable: Vec<(Place, String)>,
 }
 
-/// Assembled runtime pieces shared by the Rust TUI ([`init`]) and the punk-lang TUI host.
+/// Assembled runtime pieces handed to the punk-lang TUI host.
 pub struct Parts {
-    pub options: tui::Options,
+    pub options: Options,
     pub library: books::Library,
     pub store: Option<config::Store>,
     pub link: crosspoint::Link,
 }
 
-/// Assembles [`Parts`] from capabilities and [`Config`], applying the same destination, store,
-/// cache, and history rules for both TUI front-ends.
+/// Assembles [`Parts`] from capabilities and [`Config`], applying the destination, store,
+/// cache, and history rules for the punk-lang TUI host.
 #[allow(clippy::too_many_arguments)]
 pub fn assemble(
     clock: impl Clock,
@@ -159,50 +191,4 @@ pub fn assemble(
         store,
         link,
     }
-}
-
-/// The capabilities, one per kind of authority:
-/// - `books`, `import`: the books folder and the import folder. Read, and only ever added to.
-/// - `kobo`: a mounted Kobo: its mount (read, added to) and its database (read).
-/// - `card`: a mounted reader card: read, added to, and the one place a book may be deleted.
-/// - `reader`, `reader_files`, `upload`: the reader over Wi-Fi: small requests, whole files,
-///   and its upload WebSocket.
-/// - `adept`: ACSM fulfilment with the installed Adobe/ByteBooks activation.
-/// - `settings`, `state`, `cache`: crossload's own folders for its settings file, the record of
-///   copies, and the identities of books already read.
-/// - `clock`: timestamps and deadlines; `random`: names for uploads in progress.
-#[allow(clippy::too_many_arguments)]
-pub fn init(
-    clock: impl Clock,
-    random: impl Random,
-    books: impl DirWrite,
-    import: impl DirWrite,
-    kobo: Option<(impl DirWrite, impl Kobo)>,
-    card: Option<impl DirModify>,
-    reader: impl Http,
-    reader_files: impl Http,
-    upload: impl WebSocket,
-    adept: impl Adept,
-    settings: Option<impl DirModify>,
-    state: Option<impl DirModify>,
-    cache: Option<impl DirModify>,
-    config: Config,
-) -> Crossload {
-    let parts = assemble(
-        clock,
-        random,
-        books,
-        import,
-        kobo,
-        card,
-        reader,
-        reader_files,
-        upload,
-        adept,
-        settings,
-        state,
-        cache,
-        config,
-    );
-    Crossload::new(parts.options, parts.library, parts.store, parts.link)
 }
