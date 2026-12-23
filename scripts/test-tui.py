@@ -60,6 +60,20 @@ class Terminal:
                 raise AssertionError((needle, self.output[-2000:]))
             if select.select([self.master], [], [], .1)[0]:
                 self.output += os.read(self.master, 65536)
+    def expect_absent(self, needle):
+        deadline = time.monotonic() + 15
+        while needle in self.screen():
+            if time.monotonic() > deadline:
+                raise AssertionError((f'still present: {needle!r}', self.output[-2000:]))
+            if select.select([self.master], [], [], .1)[0]:
+                self.output += os.read(self.master, 65536)
+    def expect_raw(self, needle, start=0):
+        deadline = time.monotonic() + 15
+        while needle not in self.output[start:]:
+            if time.monotonic() > deadline:
+                raise AssertionError((needle, self.output[start:][-2000:]))
+            if select.select([self.master], [], [], .1)[0]:
+                self.output += os.read(self.master, 65536)
     def program(self):
         """The running program. On Linux what was started is its supervisor, which stays outside
         the lock to start it again, and the program is its one child; elsewhere it is the program."""
@@ -202,6 +216,7 @@ with tempfile.TemporaryDirectory(prefix='crossload-tui-', dir=binary.parent.pare
         t.send(b',')
         t.expect(b'Test reader connection')
         t.send(b'\x13')
+        t.expect_absent(b'Test reader connection')
         time.sleep(1.5)
         assert t.proc.poll() is None, t.output[-2000:]
         assert b'Start crossload again' not in t.output
@@ -210,10 +225,12 @@ with tempfile.TemporaryDirectory(prefix='crossload-tui-', dir=binary.parent.pare
         t.send(b'?')
         t.expect(b'Sort by title, then author, then series (ascending)')
         t.send(b'\x1b')
+        t.expect_absent(b'Sort by title, then author, then series (ascending)')
         t.expect(b'Library ready.')
         t.send(b'f')
         t.expect(b'6  Unreadable')
         t.send(b'4')
+        t.expect_absent(b'6  Unreadable')
         t.expect(b'Missing from CrossPoint')
         t.send(b's')
         t.expect(' \u00b7 author \u2191'.encode())
@@ -227,6 +244,7 @@ with tempfile.TemporaryDirectory(prefix='crossload-tui-', dir=binary.parent.pare
         t.send(b'\x13')
         t.expect(b'Books folder: must start with / or ~/')
         t.send(b'\x1b')
+        t.expect_absent(b'Test reader connection')
         t.expect(b'Library ready.')
         assert json.loads(setup_config.read_text()) == saved
         t.send(b',')
@@ -235,6 +253,7 @@ with tempfile.TemporaryDirectory(prefix='crossload-tui-', dir=binary.parent.pare
         t.expect(b"the command line's applies")
         t.expect(b'Started with --browse; that still applies after the restart.')
         t.send(b'\x1b')
+        t.expect_absent(b'Test reader connection')
         t.expect(b'Library ready.')
         t.quit(b'\x03')
     finally:
@@ -288,15 +307,19 @@ with tempfile.TemporaryDirectory(prefix='crossload-tui-', dir=binary.parent.pare
         t.resize(3, 12)
         t.send(b'r')
         time.sleep(.2)
+        mark = len(t.output)
         t.resize(28, 120)
         t.send(b'r')
+        t.expect_raw(b'ready.', mark)
         t.expect(b'Library ready.')
         # Metadata edit writes a corrected copy in imports/ and leaves source untouched.
         t.send(b'e')
         t.expect(b'Correct \xc2\xb7')
         t.send(b'\x15Edited Book\x13')
         t.expect(b'Saved the corrected book')
+        mark = len(t.output)
         t.send(b'r')
+        t.expect_raw(b'ready.', mark)
         t.expect(b'Library ready.')
         corrected = list((root / 'imports').rglob('*.epub'))
         assert corrected, 'expected corrected EPUB in imports/'
