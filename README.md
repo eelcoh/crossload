@@ -270,7 +270,7 @@ then put in an `archive/` folder beside it, so it stops asking to be dealt with;
 the request itself stays where it was, since Crossload only adds to your
 folders.
 This needs a one-time activation import, which is
-[in the manual](MANUAL.md#adobebytebooks-acsm-files).
+[in the manual](docs/MANUAL.md#adobebytebooks-acsm-files).
 
 ## Without the terminal interface
 
@@ -325,13 +325,13 @@ name (such as `crosspoint.local`) is reached at exactly that name.
 
 ## Further reading
 
-- **[MANUAL.md](MANUAL.md)** — every command and option, ACSM activation setup,
+- **[MANUAL.md](docs/MANUAL.md)** — every command and option, ACSM activation setup,
   Kobo details, troubleshooting, building and packaging, current limits, and
   what has actually been tested.
-- [TUI-ARCHITECTURE.md](TUI-ARCHITECTURE.md) — how the terminal interface is put
+- [TUI-ARCHITECTURE.md](docs/TUI-ARCHITECTURE.md) — how the terminal interface is put
   together.
-- [NATIVE-OPTIONS.md](NATIVE-OPTIONS.md) and
-  [BYTEBOOKS-ACTIVATION.md](BYTEBOOKS-ACTIVATION.md) — why the Adobe side works
+- [NATIVE-OPTIONS.md](docs/NATIVE-OPTIONS.md) and
+  [BYTEBOOKS-ACTIVATION.md](docs/BYTEBOOKS-ACTIVATION.md) — why the Adobe side works
   the way it does.
 - [THIRD-PARTY.md](THIRD-PARTY.md) — bundled code and licences.
 

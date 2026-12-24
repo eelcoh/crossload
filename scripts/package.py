@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE_PATHS = (
     "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "mise.toml", "install.sh", "cackle.toml",
     "apps", "caps", "run-crossload", "spec", "ui", "scripts", ".github", ".gitignore", ".containerignore",
-    "Containerfile.build", "README.md", "MANUAL.md", "LICENSE", "THIRD-PARTY.md", "NATIVE-OPTIONS.md", "TUI-ARCHITECTURE.md",
+    "Containerfile.build", "README.md", "docs", "LICENSE", "THIRD-PARTY.md",
 )
 
 
@@ -118,8 +118,8 @@ file hashes. Native vendored libraries can be edited directly.
         release.mkdir()
         shutil.copy2(binary, release / "crossload")
         shutil.copy2(target / "release/xteink", release / "xteink")
-        for name in ["README.md", "LICENSE", "THIRD-PARTY.md", "NATIVE-OPTIONS.md"]:
-            shutil.copy2(ROOT / name, release / name)
+        for name in ["README.md", "LICENSE", "THIRD-PARTY.md", "docs/NATIVE-OPTIONS.md"]:
+            shutil.copy2(ROOT / name, release / Path(name).name)
         # Native sources/notices travel with the binary as well, so references
         # from THIRD-PARTY.md resolve. Cargo dependency notices are collected below.
         native = Path("caps/adobe-native/native")

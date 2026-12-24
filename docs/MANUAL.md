@@ -1,7 +1,7 @@
 # Crossload manual
 
 The complete reference: every command, the rules each one follows, what has been
-verified and what has not. Start at [README.md](README.md) for installing
+verified and what has not. Start at [README.md](../README.md) for installing
 Crossload and the everyday workflow; come here for the detail behind it.
 
 ## Install
@@ -82,7 +82,7 @@ and a native C/C++ compiler, Make, CMake and Perl. On macOS, install the Xcode C
 Tools and CMake (for example `brew install cmake`); on Debian/Ubuntu install
 `build-essential cmake perl pkg-config`. Git and network access
 are needed for the initial dependency download. Rustup selects the version in
-[`rust-toolchain.toml`](rust-toolchain.toml).
+[`rust-toolchain.toml`](../rust-toolchain.toml).
 
 Run these commands from the project directory:
 
@@ -614,7 +614,7 @@ native libraries. Keep the source archive alongside the binary when distributing
 The packager uses an explicit source-file list; local books, activation exports,
 private state, Git data, and build caches are excluded.
 
-The [package workflow](.github/workflows/package.yml) can be run manually or by
+The [package workflow](../.github/workflows/package.yml) can be run manually or by
 pushing a `v*` tag. It tests and packages Linux x86-64 and macOS Apple Silicon
 on native runners, and retains build artifacts in Actions. It does
 not publish a GitHub Release. Native macOS builds require running that workflow;
@@ -639,7 +639,7 @@ they cannot be verified from this Linux workspace alone.
   to a Mac.
 
 See [NATIVE-OPTIONS.md](NATIVE-OPTIONS.md) for backend research and the roadmap,
-and [THIRD-PARTY.md](THIRD-PARTY.md) for the pinned upstream implementation.
+and [THIRD-PARTY.md](../THIRD-PARTY.md) for the pinned upstream implementation.
 
 ## Validation
 
@@ -675,16 +675,16 @@ classification uses Kobo's `Accessibility = 6`, also recognized by
 6. TUI browsing, import and transfer — implemented.
 
 See [NATIVE-OPTIONS.md](NATIVE-OPTIONS.md) for the backend investigation and
-[idea](idea) for the original project note.
+[idea](../idea) for the original project note.
 
 ## License
 
-The Rust application and bridge use the [MIT license](LICENSE). The bundled
+The Rust application and bridge use the [MIT license](../LICENSE). The bundled
 libgourou and uPDFParser libraries use LGPL-3.0-or-later; see
 [native/README.md](caps/adobe-native/native/README.md) for rebuilding and distribution details.
 Kobo processing uses pinned
 [Flamberge](https://github.com/kessriga/flamberge) Rust libraries; attribution and
-dependency details are in [THIRD-PARTY.md](THIRD-PARTY.md).
+dependency details are in [THIRD-PARTY.md](../THIRD-PARTY.md).
 
 ## Device preparation
 
