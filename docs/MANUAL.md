@@ -674,14 +674,13 @@ classification uses Kobo's `Accessibility = 6`, also recognized by
    confirmed working on the X4 with the nine-book anthology.
 6. TUI browsing, import and transfer — implemented.
 
-See [NATIVE-OPTIONS.md](NATIVE-OPTIONS.md) for the backend investigation and
-[idea](../idea) for the original project note.
+See [NATIVE-OPTIONS.md](NATIVE-OPTIONS.md) for the backend investigation.
 
 ## License
 
 The Rust application and bridge use the [MIT license](../LICENSE). The bundled
 libgourou and uPDFParser libraries use LGPL-3.0-or-later; see
-[native/README.md](caps/adobe-native/native/README.md) for rebuilding and distribution details.
+[native/README.md](../caps/adobe-native/native/README.md) for rebuilding and distribution details.
 Kobo processing uses pinned
 [Flamberge](https://github.com/kessriga/flamberge) Rust libraries; attribution and
 dependency details are in [THIRD-PARTY.md](../THIRD-PARTY.md).
