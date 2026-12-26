@@ -87,7 +87,7 @@ are needed for the initial dependency download. Rustup selects the version in
 Run these commands from the project directory:
 
 ```sh
-cargo install --path . --locked
+cargo install --path run-crossload --locked
 crossload --version
 ```
 

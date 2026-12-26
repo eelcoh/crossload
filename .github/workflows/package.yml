@@ -154,8 +154,8 @@ jobs:
           cleared, and a managed Mac may forbid that.
 
           These archives build and pass their tests on every change, and a
-          packaged binary has been run on a Mac. `cargo install --path .
-          --locked` builds from source if you would rather.
+          packaged binary has been run on a Mac. `cargo install --path
+          run-crossload --locked` builds from source if you would rather.
 
           The source archive below builds offline and carries every dependency.
           NOTES
