@@ -68,9 +68,9 @@ neither a signature beyond the toolchain's ad-hoc one nor any exception made for
 it. Kobo hardware and reader transfers are still Linux-only ground.
 
 `BUILD.json` records the compiler, platform, source revision, whether the working
-tree was modified, and dynamic libraries. Local Linux packages use the Debian 12
-build container; automated Linux packages use Ubuntu 24.04, so their minimum
-system-runtime requirements can differ. No Rust, Python, Calibre, or separately
+tree was modified, and dynamic libraries. Automated Linux packages and the local
+build container both use Ubuntu 24.04, so they need the same system runtime
+(glibc 2.39). No Rust, Python, Calibre, or separately
 installed ebook libraries are needed to run the binary.
 
 ### From source

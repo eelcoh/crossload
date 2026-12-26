@@ -178,10 +178,12 @@ fn send_to_a_reader_runs_locked() {
 /// The program is locked while it runs: seccomp filters it (2 in `/proc/<pid>/status`), and it
 /// can't gain privileges. Seen while it waits on a catalogue that doesn't answer. What was
 /// started is its supervisor, which stays outside the lock to start it again; the program is
-/// the supervisor's one child.
+/// the supervisor's one child. A container can have a filter of its own on every process, so what
+/// counts is the filters on top of those this test runs under.
 #[test]
 fn the_command_line_is_locked_while_it_runs() {
     let place = place();
+    let outside = seccomp_filters(&fs::read_to_string("/proc/self/status").unwrap());
     let port = serve(|_| None);
     let mut child = crossload(place.path())
         .args(["catalog", "browse"])
@@ -201,7 +203,7 @@ fn the_command_line_is_locked_while_it_runs() {
             .map(str::to_owned);
         if let Some(program) = &program {
             seen = fs::read_to_string(format!("/proc/{program}/status")).unwrap_or_default();
-            if seen.contains("Seccomp:\t2") {
+            if seccomp_filters(&seen) > outside {
                 break;
             }
         }
@@ -225,8 +227,17 @@ fn the_command_line_is_locked_while_it_runs() {
         .unwrap();
     child.wait().unwrap();
     assert!(seen.contains("Seccomp:\t2"), "{seen}\n{stderr}");
+    assert!(seccomp_filters(&seen) > outside, "{seen}\n{stderr}");
     assert!(seen.contains("NoNewPrivs:\t1"), "{seen}");
-    assert!(supervisor.contains("Seccomp:\t0"), "{supervisor}");
+    assert_eq!(seccomp_filters(&supervisor), outside, "{supervisor}");
+}
+
+/// How many seccomp filters a process has, from its `/proc/<pid>/status` (Linux 5.9 and newer).
+fn seccomp_filters(status: &str) -> u32 {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Seccomp_filters:"))
+        .map_or(0, |count| count.trim().parse().unwrap())
 }
 
 fn walk(path: &Path) -> Vec<PathBuf> {
