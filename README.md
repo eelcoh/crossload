@@ -107,7 +107,7 @@ forbid that.
 # macOS:         xcode-select --install && brew install cmake
 # Debian/Ubuntu: sudo apt install build-essential cmake perl pkg-config
 # Fedora:        sudo dnf install gcc gcc-c++ make cmake perl pkgconf
-curl -fsSL https://raw.githubusercontent.com/eelcoh/punk/main/install.sh | PUNK_VERSION=v0.1.10 sh
+curl -fsSL https://raw.githubusercontent.com/eelcoh/punk/main/install.sh | PUNK_VERSION=v0.1.12 sh
 git clone https://github.com/eelcoh/crossload.git
 cd crossload
 cargo install --path . --locked      # needs Rust: https://rust-lang.org/tools/install/
@@ -115,7 +115,7 @@ crossload --version
 ```
 
 The terminal interface is built with [punk-lang](https://github.com/eelcoh/punk)
-(`v0.1.10`), and the Adobe fulfillment, database, TLS and HTTP pieces are
+(`v0.1.12`), and the Adobe fulfillment, database, TLS and HTTP pieces are
 compiled from source instead of borrowed from your system, so that the finished
 binary depends on nothing but the C runtime. None of these tools are needed to
 run it. Cargo installs into `~/.cargo/bin`.

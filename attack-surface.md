@@ -8,7 +8,7 @@ What each program built here contains, and what runs while it's built. Generated
 
 ## `crossload`, `xteink` (crossload-cli, for x86_64-unknown-linux-gnu)
 
-263 crates ship: 7 from this workspace, 256 from outside it with 2,173,702 lines of Rust. 41 more run at build time.
+263 crates ship: 7 from this workspace, 256 from outside it with 2,175,082 lines of Rust. 41 more run at build time.
 
 | ships | version | from | lines | may use | build script may use |
 |---|---|---|--:|---|---|
@@ -186,8 +186,8 @@ What each program built here contains, and what runs while it's built. Generated
 | png | 0.18.1 | crates.io | 11,369 |  | - |
 | potential_utf | 0.1.6 | crates.io | 743 | unsafe | - |
 | ppv-lite86 | 0.2.21 | crates.io | 3,642 | unsafe | - |
-| punk-tui | 0.1.0 | git github.com/eelcoh/punk | 2,872 | unsafe, terminate | - |
-| punk-ui-layout | 0.1.0 | git github.com/eelcoh/punk | 1,833 |  | - |
+| punk-tui | 0.1.0 | git github.com/eelcoh/punk | 4,062 | unsafe, terminate | - |
+| punk-ui-layout | 0.1.0 | git github.com/eelcoh/punk | 2,023 |  | - |
 | pxfm | 0.1.30 | crates.io | 97,018 | unsafe | - |
 | quick-xml | 0.36.2 | crates.io | 26,106 |  | - |
 | rand | 0.10.3 | crates.io | 9,400 | unsafe | - |

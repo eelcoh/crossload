@@ -1,11 +1,11 @@
 module Main exposing (Model, Msg, main)
 
-import Platform.Tui
-import Platform.Cmd
-import Platform.Sub
-import Platform.Clock
-import Platform.Command
-import Platform.Element
+import Platform.Tui as Tui
+import Platform.Cmd as Cmd
+import Platform.Sub as Sub
+import Platform.Clock as Clock
+import Platform.Command as Command
+import Platform.Element as Element
 import Catalog
 import Commands
 import Edit

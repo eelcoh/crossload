@@ -76,8 +76,8 @@ installed ebook libraries are needed to run the binary.
 ### From source
 
 Install [Rust through rustup](https://rust-lang.org/tools/install/),
-[punk-lang `v0.1.10`](https://github.com/eelcoh/punk/releases/tag/v0.1.10)
-(`curl -fsSL https://raw.githubusercontent.com/eelcoh/punk/main/install.sh | PUNK_VERSION=v0.1.10 sh`),
+[punk-lang `v0.1.12`](https://github.com/eelcoh/punk/releases/tag/v0.1.12)
+(`curl -fsSL https://raw.githubusercontent.com/eelcoh/punk/main/install.sh | PUNK_VERSION=v0.1.12 sh`),
 and a native C/C++ compiler, Make, CMake and Perl. On macOS, install the Xcode Command Line
 Tools and CMake (for example `brew install cmake`); on Debian/Ubuntu install
 `build-essential cmake perl pkg-config`. Git and network access
@@ -488,7 +488,7 @@ That is the expected one-off, not a regression.
 [mise](https://mise.jdx.dev/getting-started.html) is the task runner. Rust stays
 pinned in `rust-toolchain.toml` and dependencies in `Cargo.lock`; mise does not
 install a second Rust toolchain. Native builds require rustup,
-[punk-lang `v0.1.10`](https://github.com/eelcoh/punk/releases/tag/v0.1.10), Git,
+[punk-lang `v0.1.12`](https://github.com/eelcoh/punk/releases/tag/v0.1.12), Git,
 a C/C++ compiler, Make, CMake and Perl. Packaging additionally needs Python 3.11+.
 
 ### Linux with Podman (including immutable desktops)
@@ -508,7 +508,7 @@ its Cargo cache under `target/`. `mise run run` builds in the container and runs
 the resulting binary **on the host**, where it can reach devices, private state,
 Wi-Fi and your terminal. The existing `localhost/xteink-build` image name is
 retained; `mise run container:build` refreshes it from `Containerfile.build`
-(which includes `punk-lang v0.1.10`).
+(which includes `punk-lang v0.1.12`).
 
 ### Native Linux
 
@@ -516,7 +516,7 @@ On Debian/Ubuntu, install the system prerequisites:
 
 ```sh
 sudo apt-get install build-essential cmake perl pkg-config git
-curl -fsSL https://raw.githubusercontent.com/eelcoh/punk/main/install.sh | PUNK_VERSION=v0.1.10 sh
+curl -fsSL https://raw.githubusercontent.com/eelcoh/punk/main/install.sh | PUNK_VERSION=v0.1.12 sh
 ```
 
 Install mise and [rustup](https://rust-lang.org/tools/install/), then:
@@ -534,7 +534,7 @@ Install Xcode Command Line Tools, mise, CMake, punk-lang and rustup:
 ```sh
 xcode-select --install
 brew install mise cmake
-curl -fsSL https://raw.githubusercontent.com/eelcoh/punk/main/install.sh | PUNK_VERSION=v0.1.10 sh
+curl -fsSL https://raw.githubusercontent.com/eelcoh/punk/main/install.sh | PUNK_VERSION=v0.1.12 sh
 ```
 
 Complete the [rustup installation](https://rust-lang.org/tools/install/), ensure

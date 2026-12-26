@@ -33,7 +33,7 @@ module Commands exposing
     , settingsTestCmd
     )
 
-import Platform.Command
+import Platform.Command as Command
 import Json.Decode as D
 import Json.Encode as E
 import Catalog

@@ -36,7 +36,7 @@ ambit-cli             = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c
 ambit-cli-native      = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }   # wiring only
 ambit-cli-sim         = { git = "https://github.com/eelcoh/ambit", rev = "3bd51c2e2917c5edb238f2a4adab3ba299969502" }   # tests only
 
-punk-tui              = { git = "https://github.com/eelcoh/punk", rev = "42e22819db9b98a0bf65918d6988de6bc401a579" }
+punk-tui              = { git = "https://github.com/eelcoh/punk", rev = "911f4252907cc9825d89d1a84e0c7021283e26f0" }
 
 crossload = { path = "apps/crossload" }
 crossload-adobe = { path = "caps/adobe" }

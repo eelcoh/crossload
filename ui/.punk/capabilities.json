@@ -1,0 +1,26 @@
+{
+  "platform": "tui",
+  "packages": {
+    "Json": { "bundled": "v0.1.12" }
+  },
+  "capabilities": {
+    "clock": true,
+    "tui.commands": ["catalog.refresh", "catalog.page", "history.read", "books.plan", "books.copy", "books.copies", "books.remove", "books.edit.open", "books.edit.save", "settings.open", "settings.detect", "settings.test", "settings.save"]
+  },
+  "uses": {
+    "clock": ["Main"],
+    "command books.copies": ["Commands"],
+    "command books.edit.open": ["Commands"],
+    "command books.edit.save": ["Commands"],
+    "command books.plan": ["Commands"],
+    "command catalog.page": ["Commands"],
+    "command catalog.refresh": ["Commands"],
+    "command history.read": ["Commands"],
+    "command settings.detect": ["Commands"],
+    "command settings.open": ["Commands"],
+    "command settings.save": ["Commands"],
+    "command settings.test": ["Commands"],
+    "job books.copy": ["Commands"],
+    "job books.remove": ["Commands"]
+  }
+}
