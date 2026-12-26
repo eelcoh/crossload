@@ -82,12 +82,13 @@ and a native C/C++ compiler, Make, CMake and Perl. On macOS, install the Xcode C
 Tools and CMake (for example `brew install cmake`); on Debian/Ubuntu install
 `build-essential cmake perl pkg-config`. Git and network access
 are needed for the initial dependency download. Rustup selects the version in
-[`rust-toolchain.toml`](../rust-toolchain.toml).
+[`rust-toolchain.toml`](../.punk/host/rust-toolchain.toml).
 
 Run these commands from the project directory:
 
 ```sh
-cargo install --path run-crossload --locked
+cd .punk/host
+cargo install --path . --locked
 crossload --version
 ```
 
@@ -99,13 +100,13 @@ updating the checkout to rebuild and update crossload.
 
 ### From an existing local build
 
-If `target/release/crossload` has already been built for your OS and architecture,
+If `rust/target/release/crossload` has already been built for your OS and architecture,
 you can run it directly or install it in your user bin directory:
 
 ```sh
-./target/release/crossload --help
+./rust/target/release/crossload --help
 mkdir -p "$HOME/.local/bin"
-install -m 755 target/release/crossload "$HOME/.local/bin/crossload"
+install -m 755 rust/target/release/crossload "$HOME/.local/bin/crossload"
 ```
 
 Add `~/.local/bin` to your shell's `PATH` if needed:
@@ -486,7 +487,7 @@ That is the expected one-off, not a regression.
 ## Build and check
 
 [mise](https://mise.jdx.dev/getting-started.html) is the task runner. Rust stays
-pinned in `rust-toolchain.toml` and dependencies in `Cargo.lock`; mise does not
+pinned in `rust/rust-toolchain.toml` and dependencies in `rust/Cargo.lock`; mise does not
 install a second Rust toolchain. Native builds require rustup,
 [punk-lang `v0.1.12`](https://github.com/eelcoh/punk/releases/tag/v0.1.12), Git,
 a C/C++ compiler, Make, CMake and Perl. Packaging additionally needs Python 3.11+.
@@ -504,10 +505,10 @@ CROSSLOAD_BUILD_BACKEND=container mise run run -- --help
 ```
 
 The container backend needs no host Rust, punk-lang or C toolchain. It writes artifacts and
-its Cargo cache under `target/`. `mise run run` builds in the container and runs
+its Cargo cache under `rust/target/`. `mise run run` builds in the container and runs
 the resulting binary **on the host**, where it can reach devices, private state,
 Wi-Fi and your terminal. The existing `localhost/xteink-build` image name is
-retained; `mise run container:build` refreshes it from `Containerfile.build`
+retained; `mise run container:build` refreshes it from `scripts/Containerfile.build`
 (which includes `punk-lang v0.1.12`).
 
 ### Native Linux
@@ -564,9 +565,9 @@ mise run install -- /usr/local/bin  # or another directory
 mise run package -- --output dist/new-release
 ```
 
-`install` builds with whichever backend is in use and then copies the binaries on
+`install` builds with whichever backend is in use and then copies the binary on
 the host, so a container build installs a host binary. It writes `crossload` and
-the `xteink` compatibility command into `~/.local/bin`, or into
+`xteink`, a link to it under the former name, into `~/.local/bin`, or into
 `CROSSLOAD_INSTALL_DIR`, or into a directory given as an argument; it creates the
 directory, says so when it is not on your `PATH`, and prints the installed
 version. Existing files at those names are replaced, unlike everything Crossload
@@ -577,7 +578,7 @@ Set `CROSSLOAD_BUILD_BACKEND=native` or `container` to choose explicitly;
 `CROSSLOAD_BUILD_IMAGE` selects another compatible container image. Containers
 are for Linux builds only. There is no automatic installation of system packages.
 
-The result is `target/release/crossload`, plus the compatibility `xteink` command.
+The result is `rust/target/release/crossload`.
 Rustup selects the pinned compiler on first use. The initial build needs network
 access for dependencies. These tasks provide repeatable commands and pinned Rust
 inputs, not a promise of bit-identical builds across operating systems.
@@ -600,7 +601,7 @@ In the existing Linux build container:
 
 ```sh
 podman run --rm --userns=keep-id --security-opt label=disable \
-  -v "$PWD:/work" -w /work -e CARGO_HOME=/work/target/cargo-home \
+  -v "$PWD:/work" -w /work -e CARGO_HOME=/work/rust/target/cargo-home \
   localhost/xteink-build python3 scripts/package.py
 ```
 
@@ -680,7 +681,7 @@ See [NATIVE-OPTIONS.md](NATIVE-OPTIONS.md) for the backend investigation.
 
 The Rust application and bridge use the [MIT license](../LICENSE). The bundled
 libgourou and uPDFParser libraries use LGPL-3.0-or-later; see
-[native/README.md](../caps/adobe-native/native/README.md) for rebuilding and distribution details.
+[native/README.md](../rust/caps/adobe-native/native/README.md) for rebuilding and distribution details.
 Kobo processing uses pinned
 [Flamberge](https://github.com/kessriga/flamberge) Rust libraries; attribution and
 dependency details are in [THIRD-PARTY.md](../THIRD-PARTY.md).
@@ -1065,8 +1066,9 @@ Wi-Fi repair of interrupted uploads and per-book exclusions.
 
 ## Rename compatibility
 
-Crossload was previously called xteink. Both `crossload` and the compatibility
-command `xteink` are built from the same code. Existing activation and recovery
+Crossload was previously called xteink. `mise run install` and the release archives
+still provide the command `xteink`, which is the same program; `cargo install`
+installs only `crossload`. Existing activation and recovery
 state stays in the documented `xteink` data directory, so no activation import
 is needed. Existing optimized EPUB markers and incomplete-transfer names remain
 compatible. The repository moved from `eelcoh/xteink` to `eelcoh/crossload` on
@@ -1144,7 +1146,7 @@ crossload kobo list > books.tsv
 
 The TUI runs on ambit's tui platform (Ratatui widgets, Elm-style messages and
 effects): the app holds the logic and gets every folder, device and endpoint as a
-capability from the wiring in `run-crossload/`.
+capability from the wiring in `.punk/host/`.
 The book table shows title, locations and author, with selected-copy details
 below when height permits. Background discovery reports location availability;
 search and selection remain responsive while locations load.

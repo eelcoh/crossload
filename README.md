@@ -110,7 +110,7 @@ forbid that.
 curl -fsSL https://raw.githubusercontent.com/eelcoh/punk/main/install.sh | PUNK_VERSION=v0.1.12 sh
 git clone https://github.com/eelcoh/crossload.git
 cd crossload
-cargo install --path run-crossload --locked      # needs Rust: https://rust-lang.org/tools/install/
+cd .punk/host && cargo install --path . --locked      # needs Rust: https://rust-lang.org/tools/install/
 crossload --version
 ```
 
@@ -333,6 +333,7 @@ name (such as `crosspoint.local`) is reached at exactly that name.
 - [NATIVE-OPTIONS.md](docs/NATIVE-OPTIONS.md) and
   [BYTEBOOKS-ACTIVATION.md](docs/BYTEBOOKS-ACTIVATION.md) — why the Adobe side works
   the way it does.
+- [AGENTS.md](AGENTS.md) — how the repository is laid out, and how to work on it.
 - [THIRD-PARTY.md](THIRD-PARTY.md) — bundled code and licences.
 
 ## License

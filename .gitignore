@@ -1,4 +1,5 @@
-/target/
+target/
+/build/
 /dist/
 
 # Local ebook and activation material

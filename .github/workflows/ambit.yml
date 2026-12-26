@@ -19,8 +19,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install toolchain (rust-toolchain.toml)
         run: rustup toolchain install
+        working-directory: rust
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
       - name: Install cackle and Bubblewrap
+        working-directory: rust # for its pinned toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y bubblewrap
@@ -43,6 +47,7 @@ jobs:
           rm -f "$tmp"
           echo "$RUNNER_TEMP/punk/punk-$version-linux-x86_64/bin" >> "$GITHUB_PATH"
       - name: Install cargo-ambit, the same commit as the ambit crates in Cargo.lock
+        working-directory: rust
         run: |
           rev=$(grep -o 'git+https://github.com/eelcoh/ambit?rev=[0-9a-f]*#[0-9a-f]*' Cargo.lock \
             | sed 's/.*#//' | sort -u)
@@ -51,3 +56,4 @@ jobs:
           fi
           cargo install --locked --git https://github.com/eelcoh/ambit --rev "$rev" cargo-ambit
       - run: cargo ambit check
+        working-directory: rust

@@ -15,7 +15,7 @@ import termios
 import time
 import zipfile
 
-binary = Path(sys.argv[1] if len(sys.argv) > 1 else 'target/release/crossload').resolve()
+binary = Path(sys.argv[1] if len(sys.argv) > 1 else 'rust/target/release/crossload').resolve()
 
 class Terminal:
     def __init__(self, args, env=None):

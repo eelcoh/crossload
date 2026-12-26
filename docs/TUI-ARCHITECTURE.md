@@ -6,30 +6,30 @@ The terminal interface is written in [punk-lang](https://github.com/eelcoh/punk)
 (`platform "tui"`, ADR 0027 & ADR 0028) and compiled into the single `crossload`
 binary:
 
-- `ui/src/` holds the pure Elm-style UI split into 8 modules (`Main.punk`,
+- `src/` holds the pure Elm-style UI split into 8 modules (`Main.punk`,
   `Catalog.punk`, `Commands.punk`, `Theme.punk`, `View.punk`, `Overlays.punk`,
-  `Edit.punk`, `Settings.punk`) with minimal capabilities (`ui/punk.toml`,
-  `ui/.punk/capabilities.json`: `clock` only, zero direct file or network access).
-- `ui/.punk/host/` is the generated Roc ABI glue crate built by `build.rs` with
-  `punk-lang v0.1.12`.
-- `ui/host/` (`crossload-punk-host`) implements `crossload_ui::Commands` over
+  `Edit.punk`, `Settings.punk`) with minimal capabilities (`punk.toml`,
+  `.punk/capabilities.json`: `clock` only, zero direct file or network access).
+- `rust/commands/` (`crossload-commands`) compiles that app with `punk-lang v0.1.12`
+  (`build.rs`) and implements the host commands, `ui::Commands`, over
   `crossload::books::Library`, `config::Store`, `history::Record`, and
   `crosspoint::Link`, enforcing opaque generation-scoped IDs, bounded replies,
   and all host-side safety checks.
-- `apps/crossload/` (agent-owned) holds the shared domain logic (`assemble` and
+- `rust/apps/crossload/` (agent-owned) holds the shared domain logic (`assemble` and
   `cli::init`) with no UI framework dependencies (`ambit-tui`, `ratatui-widgets`,
   and `unicode-width` are gone).
-- `run-crossload/` (human-owned) wires native capabilities into
-  `crossload::assemble` + `crossload_punk_host::init_app`, passes
+- `.punk/host/` (human-owned) wires native capabilities into
+  `crossload::assemble` + `crossload_commands::init_app`, passes
   `punk_tui::Colors::detect_env` for `NO_COLOR` support, locks the process on
-  Linux, and restarts via `crossload_punk_host::Restart` when saved settings
+  Linux, and restarts via `crossload_commands::Restart` when saved settings
   require new folders or devices.
-- `spec/tests/tui.rs` drives the punk-lang TUI end to end under `ambit-tui-sim`
+- `rust/spec/tests/tui.rs` drives the punk-lang TUI end to end under `ambit-tui-sim`
   via `spec::world::World` and `Started`.
 
 ## Earlier: Rust TUI on ambit (2026-10-11)
 
-Tears and Tokio are gone. The workspace follows ambit's layout:
+Tears and Tokio are gone. The workspace follows ambit's layout (these folders are now in
+`rust/`, and `run-crossload/` is `.punk/host/`):
 
 - `apps/crossload/` (agent-owned) holds all logic: the model, update and view, the
   library across places, EPUB/KEPUB/PDF preparation, metadata, OPDS, and the

@@ -6,7 +6,7 @@ action=${1:-build}
 shift || true
 image=${CROSSLOAD_BUILD_IMAGE:-localhost/xteink-build}
 if [[ $action == container-image ]]; then
-    exec podman build -f Containerfile.build -t "$image" . "$@"
+    exec podman build -f scripts/Containerfile.build -t "$image" . "$@"
 fi
 backend=${CROSSLOAD_BUILD_BACKEND:-auto}
 if [[ $backend == auto ]]; then
@@ -31,25 +31,29 @@ case "$backend" in
         ;;
     *) echo 'CROSSLOAD_BUILD_BACKEND must be auto, native or container' >&2; exit 1 ;;
 esac
-invoke() {
+# Runs a command in the project's folder $1: Cargo's workspace is rust/.
+invoke_in() {
+    local folder=$1
+    shift
     if [[ $backend == native ]]; then
-        "$@"
+        (cd "$folder" && "$@")
     else
         podman run --rm --userns=keep-id --security-opt label=disable \
-            -v "$PWD:/work" -w /work -e CARGO_HOME=/work/target/cargo-home \
+            -v "$PWD:/work" -w "/work/$folder" -e CARGO_HOME=/work/rust/target/cargo-home \
             "$image" "$@"
     fi
 }
 case "$action" in
-    build) invoke cargo build --release --locked "$@" ;;
-    fmt) invoke cargo fmt --all "$@" ;;
-    lint) invoke cargo clippy --all-targets --locked -- -D warnings "$@" ;;
-    test) invoke cargo test --locked "$@" ;;
+    build) invoke_in rust cargo build --release --locked "$@" ;;
+    fmt) invoke_in rust cargo fmt --all "$@" ;;
+    lint) invoke_in rust cargo clippy --all-targets --locked -- -D warnings "$@" ;;
+    test) invoke_in rust cargo test --locked "$@" ;;
     check)
         if [[ $# != 0 ]]; then echo 'check takes no arguments' >&2; exit 1; fi
-        invoke bash -c 'cargo fmt --all -- --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked && cargo build --release --locked'
+        cmp rust/rust-toolchain.toml .punk/host/rust-toolchain.toml
+        invoke_in rust bash -c 'cargo fmt --all -- --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked && cargo build --release --locked'
         ;;
-    package) invoke python3 scripts/package.py "$@" ;;
+    package) invoke_in . python3 scripts/package.py "$@" ;;
     install)
         # Building may happen in a container; installing never does.
         if [[ $# -gt 1 ]]; then
@@ -57,11 +61,11 @@ case "$action" in
             exit 1
         fi
         destination=${1:-${CROSSLOAD_INSTALL_DIR:-$HOME/.local/bin}}
-        invoke cargo build --release --locked
+        invoke_in rust cargo build --release --locked
         mkdir -p "$destination"
-        for binary in crossload xteink; do
-            install -m 755 "target/release/$binary" "$destination/$binary"
-        done
+        install -m 755 rust/target/release/crossload "$destination/crossload"
+        # The former command name: the same program.
+        ln -sfn crossload "$destination/xteink"
         echo "Installed crossload (and the xteink compatibility command) in $destination"
         case ":$PATH:" in
             *":$destination:"*) ;;
@@ -71,12 +75,12 @@ case "$action" in
         ;;
     run)
         # Devices, networking, activation and TUI always run on the host.
-        if [[ $backend == native ]]; then
-            # Follow Cargo's configured target directory, including CARGO_TARGET_DIR.
-            exec cargo run --release --locked --bin crossload -- "$@"
-        fi
-        invoke cargo build --release --locked
-        exec ./target/release/crossload "$@"
+        invoke_in rust cargo build --release --locked
+        # Cargo reads a relative CARGO_TARGET_DIR from rust/, where it ran.
+        target=target
+        if [[ $backend == native ]]; then target=${CARGO_TARGET_DIR:-target}; fi
+        if [[ $target != /* ]]; then target=rust/$target; fi
+        exec "$target/release/crossload" "$@"
         ;;
     *) echo "Unknown build task: $action" >&2; exit 1 ;;
 esac
