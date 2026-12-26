@@ -9,9 +9,9 @@ binary:
 - `ui/src/` holds the pure Elm-style UI split into 8 modules (`Main.punk`,
   `Catalog.punk`, `Commands.punk`, `Theme.punk`, `View.punk`, `Overlays.punk`,
   `Edit.punk`, `Settings.punk`) with minimal capabilities (`ui/punk.toml`,
-  `ui/src/capabilities.json`: `clock` only, zero direct file or network access).
+  `ui/.punk/capabilities.json`: `clock` only, zero direct file or network access).
 - `ui/.punk/host/` is the generated Roc ABI glue crate built by `build.rs` with
-  `punk-lang v0.1.10`.
+  `punk-lang v0.1.12`.
 - `ui/host/` (`crossload-punk-host`) implements `crossload_ui::Commands` over
   `crossload::books::Library`, `config::Store`, `history::Record`, and
   `crosspoint::Link`, enforcing opaque generation-scoped IDs, bounded replies,

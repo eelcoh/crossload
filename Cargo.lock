@@ -2012,7 +2012,7 @@ dependencies = [
 [[package]]
 name = "punk-tui"
 version = "0.1.0"
-source = "git+https://github.com/eelcoh/punk?rev=42e22819db9b98a0bf65918d6988de6bc401a579#42e22819db9b98a0bf65918d6988de6bc401a579"
+source = "git+https://github.com/eelcoh/punk?rev=911f4252907cc9825d89d1a84e0c7021283e26f0#911f4252907cc9825d89d1a84e0c7021283e26f0"
 dependencies = [
  "ambit-caps",
  "ambit-caps-dir",
@@ -2025,7 +2025,7 @@ dependencies = [
 [[package]]
 name = "punk-ui-layout"
 version = "0.1.0"
-source = "git+https://github.com/eelcoh/punk?rev=42e22819db9b98a0bf65918d6988de6bc401a579#42e22819db9b98a0bf65918d6988de6bc401a579"
+source = "git+https://github.com/eelcoh/punk?rev=911f4252907cc9825d89d1a84e0c7021283e26f0#911f4252907cc9825d89d1a84e0c7021283e26f0"
 dependencies = [
  "unicode-width",
 ]

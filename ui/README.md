@@ -12,7 +12,7 @@ Crossload's terminal interface, written in
   - Navigation (`↑`/`↓`/`j`/`k`, `Home`/`End`, `PgUp`/`PgDn`), sorting (`s` cycles title → author → series keeping selected book), marking (`Space`, `a`), and search (`/` with `Input.text`, `author:`/`title:`/`series:` prefixes, `Ctrl+U` clear, `Esc`/`Enter` keep query).
   - ACSM import requests are listed after books (`⇩`), shown only under `All books`, and can be fulfilled into Local (`Enter` → `1`).
   - Overlays via `Element.inFront`: `Filter` (`f`/`F`, `1`–`6`, arrows + `Enter`), `Help` (`?`, scrollable), `Copied lately` history (`h`), `Copy to` destinations + poor-PDF `Convert?` confirmation (`Enter`), `Copies` list + card-only delete confirmation (`d`, `1`–`9`, `y` only confirms), `Correct` metadata editor (`e`, local readable EPUBs only, `Tab`/`↑`/`↓` move, `Ctrl+U` clear, `Ctrl+S` save, `Esc` discard), and `Settings` / first-run setup (`,` / `.`, Kobo detection + picker, Wi-Fi reader test, validation, save + restart signal). Global shortcuts are guarded while an overlay is open.
-- **Minimal-capability host contract** (`ui/punk.toml`, `ui/src/capabilities.json`):
+- **Minimal-capability host contract** (`ui/punk.toml`, `ui/.punk/capabilities.json`):
   - Only `clock = true` (for the scan/copy spinner and progress). Zero direct file or network access.
   - Host commands: `catalog.refresh` (serial), `catalog.page`, `history.read`, `books.plan`, `books.copy` (job, serial), `books.copies`, `books.remove` (job, serial), `books.edit.open`, `books.edit.save` (serial), `settings.open`, `settings.detect`, `settings.test` (serial), and `settings.save` (serial).
   - Opaque IDs only (`bN` books, `aN` ACSM requests, `cN` copies) scoped to the active scan `generation`; raw filesystem paths never cross the catalog/copy/edit command boundary in requests or replies.
@@ -24,10 +24,10 @@ Crossload's terminal interface, written in
 
 ## Building and testing locally
 
-CI checks and builds the workspace in `.github/workflows/check.yml` against the released [punk-lang `v0.1.10`](https://github.com/eelcoh/punk/releases/tag/v0.1.10) archive (Linux `x86_64` and macOS Apple Silicon). Install it locally with:
+CI checks and builds the workspace in `.github/workflows/check.yml` against the released [punk-lang `v0.1.12`](https://github.com/eelcoh/punk/releases/tag/v0.1.12) archive (Linux `x86_64` and macOS Apple Silicon). Install it locally with:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eelcoh/punk/main/install.sh | PUNK_VERSION=v0.1.10 sh
+curl -fsSL https://raw.githubusercontent.com/eelcoh/punk/main/install.sh | PUNK_VERSION=v0.1.12 sh
 ```
 
 With `punk` on `PATH` (or pointed to via `PUNK=/path/to/punk`):
@@ -36,7 +36,7 @@ With `punk` on `PATH` (or pointed to via `PUNK=/path/to/punk`):
 punk --version
 punk fmt --check ui/src/*.punk
 punk check --json ui/src/Main.punk | jq -e '.errors == 0 and .warnings == 0'
-punk check --schema ui/src/Main.punk | grep -q 'src/capabilities.json is up to date'
+punk check --schema ui/src/Main.punk | grep -q '.punk/capabilities.json is up to date'
 cargo test --locked -p crossload-punk-host
 mise run check
 python3 scripts/test-tui.py target/release/crossload

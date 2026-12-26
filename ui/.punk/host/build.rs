@@ -7,7 +7,7 @@ use std::process::Command;
 
 /// The punk-lang release this crate targets. Override with `PUNK_VERSION_PIN` when testing a
 /// different release or source checkout.
-const PINNED_PUNK_VERSION: &str = "v0.1.10";
+const PINNED_PUNK_VERSION: &str = "v0.1.12";
 
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());

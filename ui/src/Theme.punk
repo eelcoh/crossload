@@ -12,10 +12,10 @@ module Theme exposing
     , yellow
     )
 
-import Platform.Element
-import Platform.Font
-import Platform.Background
-import Platform.Border
+import Platform.Element as Element
+import Platform.Font as Font
+import Platform.Background as Background
+import Platform.Border as Border
 
 
 {-| Shared palette and chrome helpers for the Crossload TUI. -}
