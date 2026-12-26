@@ -110,7 +110,7 @@ forbid that.
 curl -fsSL https://raw.githubusercontent.com/eelcoh/punk/main/install.sh | PUNK_VERSION=v0.1.12 sh
 git clone https://github.com/eelcoh/crossload.git
 cd crossload
-cargo install --path . --locked      # needs Rust: https://rust-lang.org/tools/install/
+cargo install --path run-crossload --locked      # needs Rust: https://rust-lang.org/tools/install/
 crossload --version
 ```
 
