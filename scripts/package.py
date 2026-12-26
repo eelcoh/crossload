@@ -19,10 +19,11 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
+# The Cargo workspace. The program itself is .punk/host, a member of it.
+RUST = ROOT / "rust"
 SOURCE_PATHS = (
-    "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "mise.toml", "install.sh", "cackle.toml",
-    "apps", "caps", "run-crossload", "spec", "ui", "scripts", ".github", ".gitignore", ".containerignore",
-    "Containerfile.build", "README.md", "docs", "LICENSE", "THIRD-PARTY.md",
+    "punk.toml", "src", ".punk", "rust", "mise.toml", "install.sh", "scripts", ".github", ".gitignore",
+    ".containerignore", "README.md", "AGENTS.md", "docs", "LICENSE", "THIRD-PARTY.md",
 )
 
 
@@ -43,7 +44,7 @@ def archive(source, output):
 
 
 def package(output):
-    manifest = tomllib.loads((ROOT / "Cargo.toml").read_text())
+    manifest = tomllib.loads((RUST / "Cargo.toml").read_text())
     version = manifest["workspace"]["package"]["version"]
     rustc = run("rustc", "-vV")
     triple = next(line[6:] for line in rustc.splitlines() if line.startswith("host: "))
@@ -51,8 +52,8 @@ def package(output):
         raise RuntimeError("Release packaging supports Linux and macOS")
     if os.environ.get("CARGO_BUILD_TARGET"):
         raise RuntimeError("Run packaging natively, with CARGO_BUILD_TARGET unset")
-    subprocess.run(["cargo", "build", "--release", "--locked"], cwd=ROOT, check=True)
-    metadata = json.loads(run("cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"))
+    subprocess.run(["cargo", "build", "--release", "--locked"], cwd=RUST, check=True)
+    metadata = json.loads(run("cargo", "metadata", "--no-deps", "--format-version", "1", "--locked", cwd=RUST))
     target = Path(metadata["target_directory"])
     binary = target / "release/crossload"
     if platform.system() == "Linux":
@@ -79,11 +80,11 @@ def package(output):
         for name in SOURCE_PATHS:
             original = ROOT / name
             if original.is_dir():
-                shutil.copytree(original, source / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"), symlinks=True)
+                shutil.copytree(original, source / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "target"), symlinks=True)
             else:
                 shutil.copy2(original, source / name)
         vendor = source / "vendor"
-        vendoring = subprocess.run(["cargo", "vendor", "--locked", str(vendor)], cwd=ROOT, text=True, capture_output=True)
+        vendoring = subprocess.run(["cargo", "vendor", "--locked", str(vendor)], cwd=RUST, text=True, capture_output=True)
         if vendoring.returncode:
             raise RuntimeError(vendoring.stderr)
         config = vendoring.stdout
@@ -96,19 +97,19 @@ def package(output):
         # registry or Git checkout. A clean offline compile is verified separately.
         empty_cache = temporary / "empty-cargo-home"
         empty_cache.mkdir()
-        resolved = subprocess.run(["cargo", "metadata", "--offline", "--locked", "--format-version", "1"], cwd=source, env={**os.environ, "CARGO_HOME": str(empty_cache)}, text=True, capture_output=True)
+        resolved = subprocess.run(["cargo", "metadata", "--offline", "--locked", "--format-version", "1"], cwd=source / "rust", env={**os.environ, "CARGO_HOME": str(empty_cache)}, text=True, capture_output=True)
         if resolved.returncode:
             raise RuntimeError(resolved.stderr)
         rebuild = """Rebuild this source archive
 ===========================
-Install the toolchain in rust-toolchain.toml, punk-lang v0.1.12, and C/C++ compiler, Make, CMake,
+Install the toolchain in rust/rust-toolchain.toml, punk-lang v0.1.12, and C/C++ compiler, Make, CMake,
 Perl, and pkg-config (see README.md). All Cargo and native library sources are
-included; edit caps/adobe-native/native/vendor or vendor as needed to rebuild with modified
+included; edit rust/caps/adobe-native/native/vendor or vendor as needed to rebuild with modified
 libraries. Then run from this directory:
 
-    cargo build --release --locked --offline
+    cd rust && cargo build --release --locked --offline
 
-The binary is target/release/crossload. Toolchain and system build tools must be
+The binary is rust/target/release/crossload. Toolchain and system build tools must be
 installed beforehand; rustup cannot download them offline. Modifying files in a
 Cargo-vendored crate also requires updating that crate's .cargo-checksum.json
 file hashes. Native vendored libraries can be edited directly.
@@ -117,12 +118,12 @@ file hashes. Native vendored libraries can be edited directly.
         release = temporary / stem
         release.mkdir()
         shutil.copy2(binary, release / "crossload")
-        shutil.copy2(target / "release/xteink", release / "xteink")
+        shutil.copy2(binary, release / "xteink")
         for name in ["README.md", "LICENSE", "THIRD-PARTY.md", "docs/NATIVE-OPTIONS.md"]:
             shutil.copy2(ROOT / name, release / Path(name).name)
         # Native sources/notices travel with the binary as well, so references
         # from THIRD-PARTY.md resolve. Cargo dependency notices are collected below.
-        native = Path("caps/adobe-native/native")
+        native = Path("rust/caps/adobe-native/native")
         shutil.copytree(ROOT / native, release / native, symlinks=True)
         notices = release / "licenses"
         inventory = []
@@ -165,7 +166,7 @@ if applicable, is not signed/notarized; local system policy may restrict it.
 The corresponding source archive is {artifacts[1].name}.
 Distribute it alongside this binary archive; it includes all dependency sources
 and offline rebuild instructions, including replacement of LGPL libraries.
-See LICENSE, THIRD-PARTY.md, caps/adobe-native/native/, and licenses/ for notices.
+See LICENSE, THIRD-PARTY.md, rust/caps/adobe-native/native/, and licenses/ for notices.
 """)
         archive(source, artifacts[1])
         archive(release, artifacts[0])

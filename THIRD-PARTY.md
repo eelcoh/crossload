@@ -48,15 +48,15 @@ The source revisions are recorded in each vendor directory's `UPSTREAM` file.
 
 | Component | License | Source and notice |
 | --- | --- | --- |
-| libgourou 0.8.10 | LGPL-3.0-or-later | [Source](caps/adobe-native/native/vendor/libgourou), [license](caps/adobe-native/native/vendor/libgourou/LICENSE) |
-| libgourou reference client | BSD-3-Clause | [Notice in source](caps/adobe-native/native/vendor/libgourou/utils/drmprocessorclientimpl.cpp) |
-| uPDFParser | LGPL-3.0-or-later | [Source](caps/adobe-native/native/vendor/updfparser), [license](caps/adobe-native/native/vendor/updfparser/LICENSE) |
-| pugixml 1.15 | MIT | [License](caps/adobe-native/native/vendor/pugixml/LICENSE.md) |
-| libzip 1.11.4 | BSD-3-Clause | [License](caps/adobe-native/native/vendor/libzip/LICENSE) |
+| libgourou 0.8.10 | LGPL-3.0-or-later | [Source](rust/caps/adobe-native/native/vendor/libgourou), [license](rust/caps/adobe-native/native/vendor/libgourou/LICENSE) |
+| libgourou reference client | BSD-3-Clause | [Notice in source](rust/caps/adobe-native/native/vendor/libgourou/utils/drmprocessorclientimpl.cpp) |
+| uPDFParser | LGPL-3.0-or-later | [Source](rust/caps/adobe-native/native/vendor/updfparser), [license](rust/caps/adobe-native/native/vendor/updfparser/LICENSE) |
+| pugixml 1.15 | MIT | [License](rust/caps/adobe-native/native/vendor/pugixml/LICENSE.md) |
+| libzip 1.11.4 | BSD-3-Clause | [License](rust/caps/adobe-native/native/vendor/libzip/LICENSE) |
 
 OpenSSL, curl, and zlib are statically compiled from the sources selected by
 `Cargo.lock` through their Cargo sys crates. Their licenses and those of all
-transitive dependencies also apply. See [native/README.md](caps/adobe-native/native/README.md) for
+transitive dependencies also apply. See [native/README.md](rust/caps/adobe-native/native/README.md) for
 local upstream changes and the source/relinking requirements for binary releases.
 
 ## Terminal interface

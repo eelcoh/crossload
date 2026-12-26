@@ -54,6 +54,7 @@ jobs:
           echo "$RUNNER_TEMP/punk/punk-$PUNK_VERSION-${archive#punk-$PUNK_VERSION-}" | sed 's/\.tar\.gz$/\/bin/' >> "$GITHUB_PATH"
       - name: Install pinned Rust toolchain
         run: rustup show
+        working-directory: rust
       - uses: jdx/mise-action@v4
         with:
           version: 2026.9.1
@@ -154,8 +155,8 @@ jobs:
           cleared, and a managed Mac may forbid that.
 
           These archives build and pass their tests on every change, and a
-          packaged binary has been run on a Mac. `cargo install --path
-          run-crossload --locked` builds from source if you would rather.
+          packaged binary has been run on a Mac. The README says how to
+          build from source if you would rather.
 
           The source archive below builds offline and carries every dependency.
           NOTES

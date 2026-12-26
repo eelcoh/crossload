@@ -1,4 +1,6 @@
-/target
+/rust/target
+/.punk/host/target
+/build
 /.git
 /dist
 /.adept
