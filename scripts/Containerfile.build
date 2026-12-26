@@ -1,14 +1,22 @@
-FROM docker.io/library/rust:1-bookworm
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates cmake curl && rm -rf /var/lib/apt/lists/*
+# Ubuntu 24.04, as the release workflow: punk needs glibc 2.38 or newer, and what is built here
+# then runs wherever the released binaries do.
+FROM docker.io/library/ubuntu:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates cmake curl git perl pkg-config python3 rustup && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
     version=v0.1.12; \
-    archive="punk-$version-linux-x86_64.tar.gz"; \
-    sha256="efd91c96d96b05f70ba9dfae33575ce0a67864869f5f0786383f4b12fbbf99d4"; \
+    case "$(uname -m)" in \
+        x86_64) arch=x86_64; sha256=efd91c96d96b05f70ba9dfae33575ce0a67864869f5f0786383f4b12fbbf99d4 ;; \
+        aarch64) arch=aarch64; sha256=0c47cf1f9d1f4daf5df43a1aa935e126838eaf4027a6fd9165f0e0ffe4740081 ;; \
+        *) echo "no punk release for $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    archive="punk-$version-linux-$arch.tar.gz"; \
     curl --proto '=https' --tlsv1.2 -fsSL -o "/tmp/$archive" \
       "https://github.com/eelcoh/punk/releases/download/$version/$archive"; \
     echo "$sha256  /tmp/$archive" | sha256sum -c -; \
     mkdir -p /opt/punk; \
     tar -xzf "/tmp/$archive" -C /opt/punk --strip-components=1; \
     rm -f "/tmp/$archive"
-ENV PATH="/opt/punk/bin:${PATH}"
+# rustup installs the toolchain of rust-toolchain.toml here, as the user who runs the container.
+ENV RUSTUP_HOME=/opt/rustup PATH="/opt/punk/bin:${PATH}"
+RUN mkdir -p "$RUSTUP_HOME" && chmod 777 "$RUSTUP_HOME"
 WORKDIR /work

@@ -70,7 +70,8 @@ crossload --version
 [Releases](https://github.com/eelcoh/crossload/releases) lists the current
 version. The binary brings everything with it — no Rust, Python, Calibre or
 ebook libraries to install — and needs a distribution from 2024 or later
-(glibc 2.39). Anything older builds from source just as happily. Make sure
+(glibc 2.39). Building from source needs glibc 2.38 or later,
+for punk-lang. Make sure
 `~/.local/bin` is on your `PATH`.
 
 ### macOS: download it

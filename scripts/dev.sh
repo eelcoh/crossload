@@ -6,6 +6,10 @@ action=${1:-build}
 shift || true
 image=${CROSSLOAD_BUILD_IMAGE:-localhost/xteink-build}
 if [[ $action == container-image ]]; then
+    if [[ $(uname -s) != Linux ]]; then
+        echo 'Container builds are Linux-only; use the native backend on macOS.' >&2
+        exit 1
+    fi
     exec podman build -f scripts/Containerfile.build -t "$image" . "$@"
 fi
 backend=${CROSSLOAD_BUILD_BACKEND:-auto}
