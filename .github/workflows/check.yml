@@ -8,17 +8,59 @@ on:
 permissions:
   contents: read
 
+# A new push to a PR cancels that PR's queued or running check. Runs on main
+# are never cancelled, so every commit on main is checked on macOS.
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   PUNK_VERSION: v0.1.12
   PUNK_LINUX_SHA256: efd91c96d96b05f70ba9dfae33575ce0a67864869f5f0786383f4b12fbbf99d4
   PUNK_MACOS_SHA256: 53ff63778aa75c217ce809b2df7dc4feb777f6c28fcc84c93e494f199b1d8905
 
 jobs:
+  # macOS runners are scarce, so a PR gets the macOS job only when it touches
+  # code that differs per platform: the native capabilities, the host, the
+  # Rust lockfile or toolchain, or the workflows. Pushes to main always run
+  # it, and package.yml runs it before every release.
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      os: ${{ steps.plan.outputs.os }}
+    steps:
+      - name: Choose the platforms
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          macos=true
+          if [ "$EVENT_NAME" = pull_request ]; then
+            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --jq '.[].filename')
+            printf '%s\n' "$files"
+            if ! grep -Eq '^rust/caps/[^/]+-native/|^\.punk/host/|(^|/)Cargo\.lock$|(^|/)rust-toolchain\.toml$|^\.github/workflows/' <<<"$files"; then
+              macos=false
+            fi
+          fi
+          if [ "$macos" = true ]; then
+            echo 'os=["ubuntu-latest","macos-latest"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'os=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
+          fi
+          echo "macOS: $macos"
+
   test:
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.plan.outputs.os) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
